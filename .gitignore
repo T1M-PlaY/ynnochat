@@ -1,0 +1,32 @@
+# Инструменты и сборки
+tools/
+.gradle/
+build-release.log
+build-out.log
+build-err.log
+android/build/
+android/app/build/
+android/.gradle/
+.gradle-user/
+
+# Данные сервера
+server/data/
+server/logs/
+server/node_modules/
+server/.env
+
+# Секреты сборки Android
+android/keystore/
+android/keystore.properties
+android/local.properties
+*.jks
+*.keystore
+
+# ОС и IDE
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+
+# Кэш Kotlin
+android/.kotlin/
