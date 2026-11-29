@@ -39,15 +39,18 @@
 D:\Ynnochat\
 ├─ server\                 # сервер
 │  ├─ src\                 # код (index, routes, db, auth, realtime…)
-│  ├─ scripts\             # install-node, setup, start, stop, admin…
+│  ├─ scripts\             # install-node, setup, start, stop, admin, tor-setup…
 │  ├─ data\                # база SQLite (создаётся автоматически)
 │  └─ package.json
 ├─ android\                # Android-проект
 │  ├─ app\src\main\java\net\ynno\ynnochat\
-│  ├─ keystore\ynnochat.jks
+│  ├─ keystore\            # ключ подписи (не в git)
 │  └─ build.gradle.kts
+├─ tests\e2ee\             # JVM-тест криптосхемы
 ├─ tools\                  # JDK, Android SDK, Gradle (не в git)
 ├─ docs\API.md
+├─ docs\SECURITY.md
+├─ docs\TOR.md
 ├─ start-server.ps1        # запуск сервера из Windows
 ├─ stop-server.ps1
 └─ build-apk.cmd           # сборка APK
