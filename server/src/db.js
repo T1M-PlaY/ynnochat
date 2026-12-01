@@ -59,6 +59,7 @@ db.exec(`
     text       TEXT,
     enc        INTEGER NOT NULL DEFAULT 0,
     client_id  TEXT,
+    media_id   TEXT,
     created_at INTEGER NOT NULL,
     edited_at  INTEGER,
     deleted_at INTEGER
@@ -82,16 +83,29 @@ db.exec(`
     PRIMARY KEY (chat_id, user_id)
   );
 
+  CREATE TABLE IF NOT EXISTS media (
+    id          TEXT    PRIMARY KEY,
+    chat_id     INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    uploader_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    size        INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_media_chat ON media(chat_id);
+
   CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
   );
 `);
 
-// Миграция старых баз: колонка enc появилась вместе с E2EE.
+// Миграции старых баз: колонка enc появилась вместе с E2EE,
+// media_id — вместе с фото и видео.
 const messageColumns = db.prepare('PRAGMA table_info(messages)').all();
 if (!messageColumns.some((column) => column.name === 'enc')) {
   db.exec('ALTER TABLE messages ADD COLUMN enc INTEGER NOT NULL DEFAULT 0');
+}
+if (!messageColumns.some((column) => column.name === 'media_id')) {
+  db.exec('ALTER TABLE messages ADD COLUMN media_id TEXT');
 }
 
 export const queries = {
@@ -141,8 +155,8 @@ export const queries = {
   `),
 
   insertMessage: db.prepare(`
-    INSERT INTO messages (chat_id, sender_id, kind, text, enc, client_id, created_at)
-    VALUES (?, ?, 'text', ?, ?, ?, ?)
+    INSERT INTO messages (chat_id, sender_id, kind, text, enc, client_id, media_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `),
   messageById: db.prepare(`
     SELECT m.*, u.public_id AS sender_public_id
@@ -172,7 +186,21 @@ export const queries = {
     ORDER BY m.id ASC LIMIT ?
   `),
   updateMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
-  deleteMessage: db.prepare('UPDATE messages SET deleted_at = ?, text = NULL WHERE id = ?'),
+  deleteMessage: db.prepare('UPDATE messages SET deleted_at = ?, text = NULL, media_id = NULL WHERE id = ?'),
+
+  insertMedia: db.prepare(`
+    INSERT INTO media (id, chat_id, uploader_id, size, created_at) VALUES (?, ?, ?, ?, ?)
+  `),
+  mediaById: db.prepare('SELECT * FROM media WHERE id = ?'),
+  deleteMedia: db.prepare('DELETE FROM media WHERE id = ?'),
+  orphanMedia: db.prepare(`
+    SELECT id FROM media
+    WHERE created_at < ? AND id NOT IN (SELECT media_id FROM messages WHERE media_id IS NOT NULL)
+  `),
+  mediaForUserChats: db.prepare(`
+    SELECT id FROM media
+    WHERE chat_id IN (SELECT chat_id FROM chat_members WHERE user_id = ?)
+  `),
 
   userKey: db.prepare('SELECT public_key, updated_at FROM user_keys WHERE user_id = ?'),
   upsertUserKey: db.prepare(`
@@ -202,7 +230,7 @@ export const queries = {
       cm.last_read_message_id AS my_read,
       pcm.last_read_message_id AS peer_read,
       m.id AS last_id, m.text AS last_text, m.kind AS last_kind, m.created_at AS last_created_at,
-      m.enc AS last_enc,
+      m.enc AS last_enc, m.media_id AS last_media_id,
       m.deleted_at AS last_deleted_at, m.sender_id AS last_sender_internal,
       sender.public_id AS last_sender_public_id,
       p.id AS peer_internal_id, p.public_id AS peer_public_id, p.username AS peer_username,
@@ -235,7 +263,7 @@ export const queries = {
       cm.last_read_message_id AS my_read,
       pcm.last_read_message_id AS peer_read,
       m.id AS last_id, m.text AS last_text, m.kind AS last_kind, m.created_at AS last_created_at,
-      m.enc AS last_enc,
+      m.enc AS last_enc, m.media_id AS last_media_id,
       m.deleted_at AS last_deleted_at, m.sender_id AS last_sender_internal,
       sender.public_id AS last_sender_public_id,
       p.id AS peer_internal_id, p.public_id AS peer_public_id, p.username AS peer_username,

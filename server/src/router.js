@@ -34,7 +34,14 @@ export function createRouter() {
 
   function add(method, path, handler, options = {}) {
     const { regex, keys } = compile(path);
-    routes.push({ method, regex, keys, handler, auth: options.auth !== false });
+    routes.push({
+      method,
+      regex,
+      keys,
+      handler,
+      auth: options.auth !== false,
+      raw: options.raw === true,
+    });
   }
 
   return {
@@ -58,7 +65,7 @@ export function createRouter() {
 
         const query = Object.fromEntries(url.searchParams.entries());
         let body = {};
-        if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
+        if (!route.raw && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) {
           body = await readBody(req);
         }
 

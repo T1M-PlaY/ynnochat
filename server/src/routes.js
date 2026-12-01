@@ -1,3 +1,7 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { config } from './config.js';
 import { hashPassword, verifyPassword, createSession } from './auth.js';
 import { queries, dmKeyFor } from './db.js';
@@ -12,6 +16,41 @@ import {
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const MEDIA_ID_RE = /^[a-f0-9]{32}$/;
+
+function newMediaId() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+/**
+ * Принимает тело запроса потоком и пишет его на диск, не держа файл в памяти.
+ * Размер ограничивается и по заголовку Content-Length, и по факту.
+ */
+async function saveUpload(req, dest, maxBytes) {
+  let size = 0;
+  const out = fs.createWriteStream(dest, { flags: 'wx' });
+  try {
+    await pipeline(req, async function* limit(source) {
+      for await (const chunk of source) {
+        size += chunk.length;
+        if (size > maxBytes) {
+          throw new HttpError(413, 'media_too_large', 'Файл слишком большой');
+        }
+        yield chunk;
+      }
+    }, out);
+  } catch (error) {
+    out.destroy();
+    try { fs.unlinkSync(dest); } catch { /* ignore */ }
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, 'bad_upload', 'Не удалось загрузить файл');
+  }
+  if (size === 0) {
+    try { fs.unlinkSync(dest); } catch { /* ignore */ }
+    throw new HttpError(400, 'empty_upload', 'Пустой файл');
+  }
+  return size;
+}
 
 let dummyHashPromise = null;
 function dummyHash() {
@@ -48,6 +87,7 @@ function chatJson(row) {
       text: row.last_deleted_at ? null : row.last_text,
       kind: row.last_kind || 'text',
       enc: Boolean(row.last_enc),
+      mediaId: row.last_media_id || null,
       clientId: null,
       createdAt: Number(row.last_created_at),
       editedAt: null,
@@ -238,6 +278,10 @@ export function registerRoutes(router) {
     }
     const chatIds = queries.chatIdsOfUser.all(user.id).map((row) => Number(row.chat_id));
     const peers = peerIds(user.id);
+    // Файлы удаляем до каскадного удаления строк: иначе они останутся на диске.
+    for (const media of queries.mediaForUserChats.all(user.id)) {
+      try { fs.unlinkSync(path.join(config.mediaDir, media.id)); } catch { /* ignore */ }
+    }
     queries.deleteUser.run(user.id);
     queries.deleteOrphanChats.run();
     for (const peerId of peers) {
@@ -371,6 +415,64 @@ export function registerRoutes(router) {
     return { body: { chat: chatJson(row) } };
   });
 
+  // ── Медиа (фото и видео) ─────────────────────────────────────────────────
+  // Файл приходит уже зашифрованным ключом чата: сервер видит только поток
+  // байтов и не может восстановить ни изображение, ни видео.
+  router.post('/api/v1/chats/:id/media', async ({ req, params, user }) => {
+    const chatId = Number(params.id);
+    membershipOr404(chatId, user.id);
+    const limit = rateLimit(`media:${user.id}`, 20, 60 * 1000);
+    if (!limit.ok) throw new HttpError(429, 'rate_limited', 'Слишком много загрузок. Подождите немного');
+
+    const declared = Number(req.headers['content-length'] ?? 0);
+    if (!Number.isFinite(declared) || declared <= 0) {
+      throw new HttpError(411, 'length_required', 'Нужен заголовок Content-Length');
+    }
+    if (declared > config.maxMediaBytes + 4096) {
+      throw new HttpError(413, 'media_too_large', 'Файл слишком большой');
+    }
+
+    fs.mkdirSync(config.mediaDir, { recursive: true });
+    const mediaId = newMediaId();
+    const finalPath = path.join(config.mediaDir, mediaId);
+    const tempPath = `${finalPath}.part`;
+    // Шифрование кусками добавляет 16 байт тега на каждые 512 КиБ.
+    const size = await saveUpload(req, tempPath, config.maxMediaBytes + 4096);
+    try {
+      fs.renameSync(tempPath, finalPath);
+      queries.insertMedia.run(mediaId, chatId, user.id, size, now());
+    } catch (error) {
+      try { fs.unlinkSync(tempPath); } catch { /* ignore */ }
+      try { fs.unlinkSync(finalPath); } catch { /* ignore */ }
+      throw error;
+    }
+    return { status: 201, body: { mediaId, size } };
+  }, { raw: true });
+
+  router.get('/api/v1/chats/:id/media/:mediaId', ({ params, user, res }) => {
+    const chatId = Number(params.id);
+    membershipOr404(chatId, user.id);
+    if (!MEDIA_ID_RE.test(String(params.mediaId))) {
+      throw new HttpError(404, 'media_not_found', 'Файл не найден');
+    }
+    const media = queries.mediaById.get(String(params.mediaId));
+    if (!media || Number(media.chat_id) !== chatId) {
+      throw new HttpError(404, 'media_not_found', 'Файл не найден');
+    }
+    const filePath = path.join(config.mediaDir, media.id);
+    if (!fs.existsSync(filePath)) {
+      throw new HttpError(404, 'media_not_found', 'Файл не найден');
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': Number(media.size),
+      'Cache-Control': 'private, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    fs.createReadStream(filePath).pipe(res);
+    return undefined;
+  });
+
   router.get('/api/v1/chats/:id/messages', ({ params, query, user }) => {
     const chatId = Number(params.id);
     const membership = membershipOr404(chatId, user.id);
@@ -418,6 +520,22 @@ export function registerRoutes(router) {
         `Сообщение должно быть от 1 до ${config.maxMessageLength} символов`);
     }
 
+    let kind = 'text';
+    let mediaId = null;
+    if (body.kind === 'image' || body.kind === 'video') {
+      if (!enc) {
+        throw new HttpError(400, 'media_requires_encryption',
+          'Медиа можно отправлять только в зашифрованном чате');
+      }
+      kind = body.kind;
+      const candidate = typeof body.mediaId === 'string' ? body.mediaId : '';
+      const media = MEDIA_ID_RE.test(candidate) ? queries.mediaById.get(candidate) : null;
+      if (!media || Number(media.chat_id) !== chatId || Number(media.uploader_id) !== Number(user.id)) {
+        throw new HttpError(400, 'bad_media', 'Файл не найден или уже отправлен');
+      }
+      mediaId = candidate;
+    }
+
     let clientId = null;
     if (body.clientId !== undefined && body.clientId !== null) {
       const candidate = String(body.clientId);
@@ -429,7 +547,9 @@ export function registerRoutes(router) {
       if (existing) return { body: { message: messageJson(existing), duplicate: true } };
     }
 
-    const result = queries.insertMessage.run(chatId, user.id, text, enc ? 1 : 0, clientId, now());
+    const result = queries.insertMessage.run(
+      chatId, user.id, kind, text, enc ? 1 : 0, clientId, mediaId, now(),
+    );
     const message = queries.messageById.get(Number(result.lastInsertRowid));
     const payload = { type: 'message.new', chatId, message: messageJson(message), ts: now() };
     broadcastToChat(chatId, payload);
@@ -499,6 +619,10 @@ export function registerRoutes(router) {
       throw new HttpError(403, 'not_sender', 'Можно удалять только свои сообщения');
     }
     if (!message.deleted_at) {
+      if (message.media_id) {
+        try { fs.unlinkSync(path.join(config.mediaDir, message.media_id)); } catch { /* ignore */ }
+        try { queries.deleteMedia.run(message.media_id); } catch { /* ignore */ }
+      }
       queries.deleteMessage.run(now(), message.id);
       broadcastToChat(Number(message.chat_id), {
         type: 'message.deleted',

@@ -4,6 +4,8 @@ import { queries } from './db.js';
 import { now, publicUser } from './util.js';
 
 const sockets = new Map(); // internal user id -> Set<WebSocket>
+const lastTyping = new Map(); // internal user id -> timestamp
+const MAX_CONNECTIONS_PER_USER = 5;
 
 export function isOnline(userId) {
   return sockets.has(Number(userId)) && sockets.get(Number(userId)).size > 0;
@@ -60,10 +62,20 @@ export function attachRealtime(server) {
       socket.destroy();
       return;
     }
-    const token = url.searchParams.get('token');
+    // Токен передаётся заголовком Authorization, чтобы не оседать в логах
+    // прокси и URL. Параметр ?token= оставлен для старых сборок приложения.
+    const header = String(req.headers.authorization || '');
+    const match = /^Bearer\s+(.+)$/i.exec(header);
+    const token = match ? match[1].trim() : url.searchParams.get('token');
     const auth = authenticateToken(token);
     if (!auth) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const userId = Number(auth.user.id);
+    if ((sockets.get(userId)?.size ?? 0) >= MAX_CONNECTIONS_PER_USER) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
       socket.destroy();
       return;
     }
@@ -113,6 +125,9 @@ export function attachRealtime(server) {
         const chatId = Number(data.chatId);
         if (!Number.isInteger(chatId)) return;
         if (!queries.membership.get(chatId, userId)) return;
+        const stamp = now();
+        if (stamp - (lastTyping.get(userId) || 0) < 1000) return;
+        lastTyping.set(userId, stamp);
         broadcastToChat(chatId, {
           type: 'typing',
           chatId,

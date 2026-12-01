@@ -1,7 +1,16 @@
 package net.ynno.ynnochat.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -26,10 +36,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.BrokenImage
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Done
@@ -38,8 +52,10 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -56,6 +72,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -64,6 +81,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -71,9 +90,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import net.ynno.ynnochat.data.MediaPayload
 import net.ynno.ynnochat.data.MessageDto
 import net.ynno.ynnochat.ui.MainViewModel
+import java.io.File
 import net.ynno.ynnochat.ui.components.DayDivider
 import net.ynno.ynnochat.ui.components.EmptyState
 import net.ynno.ynnochat.ui.components.UserAvatar
@@ -102,13 +130,18 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
     val auth by vm.auth.collectAsStateWithLifecycle()
     val encryptedChats by vm.encryptedChats.collectAsStateWithLifecycle()
     val encrypted = chatId in encryptedChats
+    val upload by vm.upload.collectAsStateWithLifecycle()
 
     var draft by rememberSaveable(chatId) { mutableStateOf("") }
     var editing by remember { mutableStateOf<MessageDto?>(null) }
     var deleting by remember { mutableStateOf<MessageDto?>(null) }
+    var viewer by remember { mutableStateOf<MediaViewerState?>(null) }
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     var firstScrollDone by remember(chatId) { mutableStateOf(false) }
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.sendMedia(uri)
+    }
 
     LaunchedEffect(chatId) { vm.openChat(chatId) }
     DisposableEffect(chatId) {
@@ -178,13 +211,29 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                     Text("Чат", color = YnnoText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
                 if (encrypted) {
-                    Icon(
-                        Icons.Rounded.Lock,
-                        contentDescription = "Сквозное шифрование",
-                        tint = YnnoGreen,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(Modifier.width(2.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(YnnoGreen.copy(alpha = 0.12f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = "Сквозное шифрование",
+                            tint = YnnoGreen,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            "E2EE",
+                            color = YnnoGreen,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.4.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
                 }
                 if (chat != null) {
                     IconButton(onClick = { onOpenProfile(chat!!.peer.id) }) {
@@ -273,6 +322,10 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                                         },
                                         onEdit = { editing = message },
                                         onDelete = { deleting = message },
+                                        mediaLoader = { item ->
+                                            vm.mediaFile(item.chatId, item.mediaId ?: "")
+                                        },
+                                        onOpenMedia = { file, mime -> viewer = MediaViewerState(file, mime) },
                                     )
                                 }
                             }
@@ -296,15 +349,52 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                 }
             }
 
+            AnimatedVisibility(visible = upload != null) {
+                val info = upload
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(YnnoSurface)
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = if (info?.kind == "video") "Отправка видео…" else "Отправка фото…",
+                        color = YnnoTextDim,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { info?.progress ?: 0f },
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        color = YnnoGreen,
+                        trackColor = YnnoSurfaceHigh,
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(YnnoSurface)
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                IconButton(
+                    onClick = {
+                        mediaPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                        )
+                    },
+                    enabled = upload == null,
+                ) {
+                    Icon(
+                        Icons.Rounded.AddPhotoAlternate,
+                        contentDescription = "Прикрепить фото или видео",
+                        tint = if (upload == null) YnnoGreen else YnnoTextDim,
+                    )
+                }
                 TextField(
                     value = draft,
                     onValueChange = {
@@ -420,6 +510,10 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
             },
         )
     }
+
+    viewer?.let { state ->
+        MediaViewerDialog(state, onDismiss = { viewer = null })
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -431,9 +525,13 @@ private fun MessageBubble(
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    mediaLoader: suspend (MessageDto) -> File?,
+    onOpenMedia: (File, String) -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val deleted = message.deletedAt != null
+    val mediaPayload = rememberMediaPayload(message)
+    val hasMedia = mediaPayload != null && !deleted && !message.locked
     val shape = if (isMine) {
         RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
     } else {
@@ -454,7 +552,7 @@ private fun MessageBubble(
         Box {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 310.dp)
+                    .widthIn(max = if (hasMedia) 300.dp else 310.dp)
                     .clip(shape)
                     .background(background)
                     .then(
@@ -465,29 +563,58 @@ private fun MessageBubble(
                         onClick = {},
                         onLongClick = { menu = true },
                     )
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(
+                        start = if (hasMedia) 6.dp else 14.dp,
+                        end = if (hasMedia) 6.dp else 14.dp,
+                        top = if (hasMedia) 6.dp else 9.dp,
+                        bottom = if (hasMedia) 5.dp else 9.dp,
+                    ),
             ) {
-                Text(
-                    text = when {
-                        deleted -> "Сообщение удалено"
-                        message.locked -> "🔒 Зашифрованное сообщение"
-                        else -> message.text ?: ""
-                    },
-                    color = when {
-                        deleted && isMine -> YnnoInk.copy(alpha = 0.55f)
-                        deleted -> YnnoTextDim
-                        message.locked -> if (isMine) YnnoInk.copy(alpha = 0.7f) else YnnoTextDim
-                        isMine -> YnnoInk
-                        else -> YnnoText
-                    },
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontStyle = if (deleted || message.locked) FontStyle.Italic else FontStyle.Normal,
-                )
+                if (hasMedia && mediaPayload != null) {
+                    MediaContent(
+                        message = message,
+                        payload = mediaPayload,
+                        isMine = isMine,
+                        loader = mediaLoader,
+                        onOpen = onOpenMedia,
+                    )
+                    if (mediaPayload.caption.isNotBlank()) {
+                        Text(
+                            text = mediaPayload.caption,
+                            color = if (isMine) YnnoInk else YnnoText,
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp)
+                                .padding(top = 5.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = when {
+                            deleted -> "Сообщение удалено"
+                            message.locked && message.kind != "text" -> "🔒 Медиа"
+                            message.locked -> "🔒 Зашифрованное сообщение"
+                            message.kind != "text" -> "Медиа недоступно"
+                            else -> message.text ?: ""
+                        },
+                        color = when {
+                            deleted && isMine -> YnnoInk.copy(alpha = 0.55f)
+                            deleted -> YnnoTextDim
+                            message.locked -> if (isMine) YnnoInk.copy(alpha = 0.7f) else YnnoTextDim
+                            isMine -> YnnoInk
+                            else -> YnnoText
+                        },
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontStyle = if (deleted || message.locked) FontStyle.Italic else FontStyle.Normal,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .align(Alignment.End)
-                        .padding(top = 3.dp),
+                        .padding(top = 3.dp)
+                        .padding(end = if (hasMedia) 8.dp else 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (message.enc && !deleted) {
@@ -524,7 +651,7 @@ private fun MessageBubble(
             }
 
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                if (!deleted && message.text != null && !message.locked) {
+                if (!deleted && message.kind == "text" && message.text != null && !message.locked) {
                     DropdownMenuItem(
                         text = { Text("Копировать", color = YnnoText) },
                         leadingIcon = {
@@ -536,7 +663,7 @@ private fun MessageBubble(
                         },
                     )
                 }
-                if (isMine && !deleted && !message.locked) {
+                if (isMine && !deleted && !message.locked && message.kind == "text") {
                     DropdownMenuItem(
                         text = { Text("Изменить", color = YnnoText) },
                         leadingIcon = {
@@ -563,4 +690,238 @@ private fun MessageBubble(
             }
         }
     }
+}
+
+private data class MediaViewerState(val file: File, val mime: String)
+
+private val mediaJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+}
+
+@Composable
+private fun rememberMediaPayload(message: MessageDto): MediaPayload? =
+    remember(message.id, message.kind, message.text) {
+        if (message.kind == "text") {
+            null
+        } else {
+            message.text?.let { runCatching { mediaJson.decodeFromString<MediaPayload>(it) }.getOrNull() }
+        }
+    }
+
+@Composable
+private fun MediaContent(
+    message: MessageDto,
+    payload: MediaPayload,
+    isMine: Boolean,
+    loader: suspend (MessageDto) -> File?,
+    onOpen: (File, String) -> Unit,
+) {
+    var file by remember(message.id, message.mediaId) { mutableStateOf<File?>(null) }
+    var failed by remember(message.id, message.mediaId) { mutableStateOf(false) }
+    LaunchedEffect(message.id, message.mediaId) {
+        failed = false
+        val loaded = loader(message)
+        file = loaded
+        failed = loaded == null
+    }
+
+    val loaded = file
+    if (loaded == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(YnnoSurfaceHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (failed) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Rounded.BrokenImage, contentDescription = null, tint = YnnoTextDim)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Не удалось загрузить", color = YnnoTextDim, fontSize = 12.sp)
+                }
+            } else {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = YnnoGreen,
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+        return
+    }
+
+    if (payload.mime.startsWith("video/")) {
+        VideoPreview(loaded, payload, isMine) { onOpen(loaded, payload.mime) }
+    } else {
+        val bitmap by produceState<Bitmap?>(null, loaded.path) {
+            value = withContext(Dispatchers.IO) { decodeSampled(loaded, 1600) }
+        }
+        val decoded = bitmap
+        if (decoded == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(YnnoSurfaceHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = YnnoGreen,
+                    strokeWidth = 2.dp,
+                )
+            }
+        } else {
+            val ratio = (decoded.width.toFloat() / decoded.height.toFloat()).coerceIn(0.55f, 1.9f)
+            Image(
+                bitmap = decoded.asImageBitmap(),
+                contentDescription = "Фото",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(ratio)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onOpen(loaded, payload.mime) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoPreview(file: File, payload: MediaPayload, isMine: Boolean, onClick: () -> Unit) {
+    val thumb by produceState<Bitmap?>(null, file.path) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(file.absolutePath)
+                    retriever.getFrameAtTime(0)
+                } finally {
+                    retriever.release()
+                }
+            }.getOrNull()
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        thumb?.let {
+            Image(
+                bitmap = it.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.55f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = "Воспроизвести",
+                tint = Color.White,
+                modifier = Modifier.size(32.dp),
+            )
+        }
+        if (payload.durationMs > 0) {
+            Text(
+                text = formatDuration(payload.durationMs),
+                color = Color.White,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaViewerDialog(state: MediaViewerState, onDismiss: () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            if (state.mime.startsWith("video/")) {
+                AndroidView(
+                    factory = { context ->
+                        VideoView(context).apply {
+                            setVideoPath(state.file.absolutePath)
+                            val controller = MediaController(context)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                            setOnPreparedListener { player ->
+                                player.isLooping = false
+                                start()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                val bitmap by produceState<Bitmap?>(null, state.file.path) {
+                    value = withContext(Dispatchers.IO) { decodeSampled(state.file, 2800) }
+                }
+                bitmap?.let {
+                    Image(
+                        bitmap = it.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(10.dp),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+            }
+        }
+    }
+}
+
+private fun decodeSampled(file: File, maxDimension: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) {
+        sample *= 2
+    }
+    return BitmapFactory.decodeFile(
+        file.absolutePath,
+        BitmapFactory.Options().apply { inSampleSize = sample },
+    )
+}
+
+private fun formatDuration(milliseconds: Long): String {
+    val totalSeconds = (milliseconds / 1000).coerceAtLeast(0)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "%d:%02d".format(minutes, seconds)
 }

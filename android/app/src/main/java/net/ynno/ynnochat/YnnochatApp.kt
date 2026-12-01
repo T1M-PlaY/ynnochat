@@ -1,6 +1,7 @@
 package net.ynno.ynnochat
 
 import android.app.Application
+import android.content.Context
 import net.ynno.ynnochat.data.ApiClient
 import net.ynno.ynnochat.data.CryptoManager
 import net.ynno.ynnochat.data.MessageStore
@@ -8,11 +9,14 @@ import net.ynno.ynnochat.data.RealtimeClient
 import net.ynno.ynnochat.data.SessionStore
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Application) {
+    val appContext: Context = context.applicationContext
+
     val json: Json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
@@ -20,10 +24,13 @@ class AppContainer(context: Application) {
         isLenient = true
     }
 
+    /** Расшифрованные медиа живут только в кэше приложения и не попадают в бэкап. */
+    val mediaCache: File by lazy { File(appContext.cacheDir, "media").apply { mkdirs() } }
+
     private val directClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.MINUTES)
+        .writeTimeout(5, TimeUnit.MINUTES)
         .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Установка Ynnochat как systemd-службы (Ubuntu / WSL2 с systemd).
+# Установка Ynnochat как systemd-службы (Fedora, Ubuntu, Debian, WSL2 с systemd).
 # Обычно: sudo bash scripts/install-service.sh
 # В WSL без пароля: wsl -u root -e bash scripts/install-service.sh
 set -euo pipefail
@@ -40,6 +40,11 @@ echo "Пользователь: $RUN_USER"
 echo "Node:         $NODE_BIN"
 echo "Каталог:      $APP_DIR"
 
+mkdir -p "$APP_DIR/data" "$APP_DIR/logs"
+if [ "$(id -u)" -eq 0 ] && [ "$RUN_USER" != "root" ]; then
+  chown -R "$RUN_USER":"$RUN_USER" "$APP_DIR/data" "$APP_DIR/logs" 2>/dev/null || true
+fi
+
 cat >/etc/systemd/system/ynnochat.service <<EOF
 [Unit]
 Description=Ynnochat server
@@ -57,10 +62,18 @@ EnvironmentFile=-$APP_DIR/.env
 ExecStart=$NODE_BIN $APP_DIR/src/index.js
 Restart=on-failure
 RestartSec=3
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=full
 ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
 ReadWritePaths=$APP_DIR/data $APP_DIR/logs
 StandardOutput=journal
 StandardError=journal

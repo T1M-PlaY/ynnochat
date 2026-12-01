@@ -22,6 +22,7 @@ data class MessageDto(
     val enc: Boolean = false,
     val locked: Boolean = false,
     val decrypted: Boolean = false,
+    val mediaId: String? = null,
     val clientId: String? = null,
     val createdAt: Long,
     val editedAt: Long? = null,
@@ -79,6 +80,22 @@ data class MessageResponse(
     val message: MessageDto,
     val duplicate: Boolean = false,
 )
+
+@Serializable
+data class MediaUploadResponse(val mediaId: String, val size: Long = 0)
+
+/** Метаданные медиа внутри зашифрованного сообщения. */
+@Serializable
+data class MediaPayload(
+    val mediaId: String,
+    val mime: String = "application/octet-stream",
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0,
+    val caption: String = "",
+) {
+    fun isImage(): Boolean = mime.startsWith("image/")
+}
 
 @Serializable
 data class OkResponse(val ok: Boolean = true)

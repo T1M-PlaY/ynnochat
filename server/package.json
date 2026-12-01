@@ -1,6 +1,6 @@
 {
   "name": "ynnochat-server",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Ynnochat — приватный мессенджер. Сервер.",
   "type": "module",

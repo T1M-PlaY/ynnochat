@@ -48,10 +48,11 @@ class MessageStore(context: Context, private val crypto: CryptoManager) {
             chatId = cursor.getLong(cursor.getColumnIndexOrThrow("chat_id")),
             senderId = cursor.getString(cursor.getColumnIndexOrThrow("sender_id")),
             text = text,
-            kind = "text",
+            kind = cursor.getString(cursor.getColumnIndexOrThrow("kind")) ?: "text",
             enc = cursor.getInt(cursor.getColumnIndexOrThrow("enc")) == 1,
             locked = locked,
             decrypted = !locked && text != null,
+            mediaId = cursor.getString(cursor.getColumnIndexOrThrow("media_id")),
             clientId = cursor.getString(cursor.getColumnIndexOrThrow("client_id")),
             createdAt = cursor.getLong(cursor.getColumnIndexOrThrow("created_at")),
             editedAt = cursor.longOrNull("edited_at"),
@@ -81,8 +82,10 @@ class MessageStore(context: Context, private val crypto: CryptoManager) {
             put("chat_id", message.chatId)
             put("sender_id", message.senderId)
             put("text", message.text?.let { crypto.sealLocal(it) })
+            put("kind", message.kind)
             put("enc", if (message.enc) 1 else 0)
             put("locked", if (message.locked) 1 else 0)
+            put("media_id", message.mediaId)
             put("client_id", message.clientId)
             put("created_at", message.createdAt)
             put("edited_at", message.editedAt)
@@ -130,8 +133,10 @@ class MessageStore(context: Context, private val crypto: CryptoManager) {
                     chat_id    INTEGER NOT NULL,
                     sender_id  TEXT,
                     text       TEXT,
+                    kind       TEXT NOT NULL DEFAULT 'text',
                     enc        INTEGER NOT NULL DEFAULT 0,
                     locked     INTEGER NOT NULL DEFAULT 0,
+                    media_id   TEXT,
                     client_id  TEXT,
                     created_at INTEGER NOT NULL,
                     edited_at  INTEGER,
@@ -143,14 +148,16 @@ class MessageStore(context: Context, private val crypto: CryptoManager) {
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            db.execSQL("DROP TABLE IF EXISTS messages")
-            onCreate(db)
+            if (oldVersion < 2) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'")
+                db.execSQL("ALTER TABLE messages ADD COLUMN media_id TEXT")
+            }
         }
     }
 
     private companion object {
         const val DB_NAME = "ynnochat_messages.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
         const val PAGE_SIZE = 50
     }
 }

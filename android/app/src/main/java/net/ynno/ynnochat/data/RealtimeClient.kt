@@ -36,9 +36,11 @@ class RealtimeClient(
     @Volatile private var shouldRun = false
     private var loopJob: Job? = null
     private var socket: WebSocket? = null
+    @Volatile private var authToken: String? = null
 
-    fun connect(wsUrl: String) {
+    fun connect(wsUrl: String, token: String? = authToken) {
         disconnect()
+        authToken = token
         shouldRun = true
         loopJob = scope.launch { runLoop(wsUrl) }
     }
@@ -64,7 +66,10 @@ class RealtimeClient(
         var backoff = 1000L
         while (shouldRun) {
             val closed = CompletableDeferred<Unit>()
-            val request = Request.Builder().url(wsUrl).build()
+            val request = Request.Builder()
+                .url(wsUrl)
+                .apply { authToken?.let { header("Authorization", "Bearer $it") } }
+                .build()
             val listener = object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     backoff = 1000L

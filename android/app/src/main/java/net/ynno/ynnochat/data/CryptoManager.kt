@@ -114,6 +114,43 @@ class CryptoManager(context: Context) {
         String(cipher.doFinal(body), Charsets.UTF_8)
     }.getOrNull()
 
+    // ── Медиа: потоковое шифрование кусками ─────────────────────────────────
+    // Файл режется на куски по 512 КиБ. Каждый кусок шифруется AES-256-GCM
+    // ключом чата; номер куска идёт в nonce и в AAD, поэтому перестановка
+    // или удаление кусков ломает расшифровку. Тег GCM добавляет 16 байт.
+
+    fun mediaChunkCount(plainSize: Long): Int =
+        if (plainSize <= 0) 0 else (((plainSize - 1) / MEDIA_CHUNK) + 1).toInt()
+
+    fun encryptedMediaSize(plainSize: Long): Long =
+        plainSize + 16L * mediaChunkCount(plainSize)
+
+    fun encryptMediaChunk(key: ByteArray, index: Long, plain: ByteArray, length: Int): ByteArray {
+        val nonce = mediaNonce(index)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(nonce.copyOf(8))
+        return cipher.doFinal(plain, 0, length)
+    }
+
+    fun decryptMediaChunk(key: ByteArray, index: Long, cipherText: ByteArray): ByteArray {
+        val nonce = mediaNonce(index)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(nonce.copyOf(8))
+        return cipher.doFinal(cipherText)
+    }
+
+    private fun mediaNonce(index: Long): ByteArray {
+        val nonce = ByteArray(IV_SIZE)
+        var value = index
+        for (position in 7 downTo 0) {
+            nonce[position] = (value and 0xFF).toByte()
+            value = value ushr 8
+        }
+        return nonce
+    }
+
     // ── Локальный кэш сообщений ─────────────────────────────────────────────
     // Тексты в локальной БД тоже шифруются: ключ AES-256-GCM живёт в Keystore.
 
@@ -155,7 +192,7 @@ class CryptoManager(context: Context) {
         return digits.chunked(5).joinToString(" ")
     }
 
-    private companion object {
+    companion object {
         const val KEYSET_NAME = "ynnochat_e2ee_keyset"
         const val LOCAL_KEYSET_NAME = "ynnochat_local_keyset"
         const val PREFS_NAME = "ynnochat_e2ee_prefs"
@@ -164,5 +201,6 @@ class CryptoManager(context: Context) {
         val LOCAL_AAD = "ynnochat-local-messages".toByteArray(Charsets.UTF_8)
         const val IV_SIZE = 12
         const val VERSION: Byte = 1
+        const val MEDIA_CHUNK = 512 * 1024
     }
 }

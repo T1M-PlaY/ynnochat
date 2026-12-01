@@ -101,9 +101,11 @@ ID изменить нельзя: сервер игнорирует любые �
 | GET | `/chats` | список чатов: собеседник, последнее сообщение, unread |
 | POST | `/chats` | `{ userId }` — создать/получить личный чат |
 | GET | `/chats/:id/messages?before=&after=&limit=` | история (limit ≤ 100, по умолчанию 50) |
-| POST | `/chats/:id/messages` | `{ text, clientId?, enc? }` — отправить |
+| POST | `/chats/:id/messages` | `{ text, clientId?, enc?, kind?, mediaId? }` — отправить |
 | POST | `/chats/:id/read` | `{ messageId }` — отметить прочитанным |
 | POST | `/chats/:id/typing` | индикатор «печатает» |
+| POST | `/chats/:id/media` | тело — бинарный шифротекст, ответ `{ mediaId, size }` |
+| GET | `/chats/:id/media/:mediaId` | скачать шифротекст (только участник чата) |
 
 `clientId` (до 64 символов `A-Za-z0-9_-`) обеспечивает идемпотентность:
 повторная отправка с тем же `clientId` вернёт существующее сообщение.
@@ -115,8 +117,25 @@ ID изменить нельзя: сервер игнорирует любые �
 Сообщение:
 
 ```json
-{ "id": 42, "chatId": 1, "senderId": "12345678", "text": "Привет", "kind": "text", "enc": false, "clientId": "…", "createdAt": 1790000000000, "editedAt": null, "deletedAt": null }
+{ "id": 42, "chatId": 1, "senderId": "12345678", "text": "Привет", "kind": "text", "enc": false, "mediaId": null, "clientId": "…", "createdAt": 1790000000000, "editedAt": null, "deletedAt": null }
 ```
+
+### Медиа (фото и видео)
+
+1. Клиент шифрует файл ключом чата кусками по 512 КиБ (AES-256-GCM) и
+   отправляет шифротекст на `POST /chats/:id/media` с заголовком
+   `Content-Type: application/octet-stream` и `Content-Length`.
+   Ответ `201`: `{ "mediaId": "<32 hex>", "size": 123456 }`.
+2. Затем отправляет сообщение с `kind: "image" | "video"`, `mediaId` и
+   `enc: true`. Поле `text` — зашифрованный JSON с метаданными
+   (`mediaId`, `mime`, `caption` и т.п.). Сервер его не читает.
+3. Собеседник скачивает `GET /chats/:id/media/:mediaId` и расшифровывает
+   локально.
+
+Ограничения: 30 МБ на файл (настраивается `MAX_MEDIA_BYTES`),
+20 загрузок в минуту на пользователя, только участники чата, только
+зашифрованные чаты. Неотправленные файлы удаляются через сутки.
+При удалении сообщения файл удаляется с диска.
 
 ### Сообщения
 
@@ -129,7 +148,12 @@ ID изменить нельзя: сервер игнорирует любые �
 
 ## WebSocket
 
-Подключение: `ws://<host>:8080/ws?token=<token>`
+Подключение: `ws://<host>:8080/ws`
+Заголовок: `Authorization: Bearer <token>`
+
+Старый вариант `ws://<host>:8080/ws?token=<token>` поддерживается для
+совместимости, но токен в URL может попасть в логи прокси — используйте
+заголовок.
 
 Сервер присылает события:
 

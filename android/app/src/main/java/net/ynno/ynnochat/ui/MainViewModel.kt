@@ -1,5 +1,8 @@
 ﻿package net.ynno.ynnochat.ui
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -14,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -22,9 +26,12 @@ import kotlinx.serialization.json.longOrNull
 import net.ynno.ynnochat.AppContainer
 import net.ynno.ynnochat.data.ApiException
 import net.ynno.ynnochat.data.ChatDto
+import net.ynno.ynnochat.data.MediaPayload
 import net.ynno.ynnochat.data.MessageDto
 import net.ynno.ynnochat.data.UserDto
 import net.ynno.ynnochat.data.normalizeServerUrl
+import java.io.File
+import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -39,6 +46,8 @@ data class AuthUiState(
     val busy: Boolean = false,
     val error: String? = null,
 )
+
+data class MediaUploadUi(val progress: Float, val kind: String)
 
 sealed interface UiEvent {
     data class Message(val text: String) : UiEvent
@@ -114,6 +123,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private val _peerTyping = MutableStateFlow(false)
     val peerTyping = _peerTyping.asStateFlow()
 
+    private val _upload = MutableStateFlow<MediaUploadUi?>(null)
+    val upload = _upload.asStateFlow()
+
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 32)
     val events = _events.asSharedFlow()
 
@@ -172,7 +184,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             store.saveTor(enabled)
             container.setTor(enabled)
             if (_auth.value.stage == AuthStage.LOGGED_IN) {
-                realtime.connect(api.wsUrl())
+                realtime.connect(api.wsUrl(), api.token)
             }
         }
     }
@@ -274,6 +286,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             lastMarkedRead.clear()
             crypto.clearCache()
             withContext(Dispatchers.IO) { runCatching { messageStore.clearAll() } }
+            clearMediaCache()
             _encryptedChats.value = emptySet()
             _chats.value = emptyList()
             _messages.value = emptyList()
@@ -295,6 +308,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             lastMarkedRead.clear()
             crypto.clearCache()
             withContext(Dispatchers.IO) { runCatching { messageStore.clearAll() } }
+            clearMediaCache()
             _encryptedChats.value = emptySet()
             _chats.value = emptyList()
             _messages.value = emptyList()
@@ -513,6 +527,116 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 handleApiError(error)
             }
         }
+    }
+
+    /**
+     * Отправка фото или видео. Файл шифруется ключом чата ещё на телефоне
+     * и уходит на сервер потоком, поэтому сервер не видит содержимое.
+     */
+    fun sendMedia(uri: Uri, caption: String = "") {
+        val chatId = activeChatInternal ?: return
+        if (_upload.value != null) return
+        viewModelScope.launch {
+            try {
+                val resolver = container.appContext.contentResolver
+                val mime = resolver.getType(uri) ?: "application/octet-stream"
+                val kind = when {
+                    mime.startsWith("image/") -> "image"
+                    mime.startsWith("video/") -> "video"
+                    else -> {
+                        emitMessage("Можно отправлять только фото и видео")
+                        return@launch
+                    }
+                }
+                val size = contentSize(resolver, uri)
+                if (size <= 0) {
+                    emitMessage("Не удалось определить размер файла")
+                    return@launch
+                }
+                if (size > MAX_MEDIA_BYTES) {
+                    emitMessage("Файл больше 30 МБ")
+                    return@launch
+                }
+                val chat = _activeChat.value ?: _chats.value.find { it.id == chatId }
+                if (chat != null) ensureChatKey(chatId, chat.peer.id)
+                val chatKey = crypto.cached(chatId)?.key
+                if (chatKey == null) {
+                    emitMessage("Медиа можно отправлять только в зашифрованном чате — собеседнику нужно обновить приложение")
+                    return@launch
+                }
+
+                _upload.value = MediaUploadUi(0f, kind)
+                val uploaded = api.uploadMedia(
+                    chatId = chatId,
+                    plainSize = size,
+                    crypto = crypto,
+                    key = chatKey,
+                    openStream = {
+                        resolver.openInputStream(uri) ?: throw IOException("Не удалось открыть файл")
+                    },
+                ) { progress -> _upload.value = MediaUploadUi(progress, kind) }
+
+                val payload = json.encodeToString(
+                    MediaPayload(
+                        mediaId = uploaded.mediaId,
+                        mime = mime,
+                        caption = caption.trim().take(500),
+                    ),
+                )
+                val encrypted = crypto.encrypt(chatKey, payload)
+                val sent = api.sendMessage(
+                    chatId = chatId,
+                    text = encrypted,
+                    clientId = UUID.randomUUID().toString(),
+                    enc = true,
+                    kind = kind,
+                    mediaId = uploaded.mediaId,
+                )
+                val message = sent.copy(text = payload, decrypted = true, locked = false)
+                upsertMessage(message)
+                applyLastMessage(chatId, message)
+            } catch (error: Throwable) {
+                handleApiError(error)
+            } finally {
+                _upload.value = null
+            }
+        }
+    }
+
+    /** Расшифровывает медиа в кэш приложения и возвращает локальный файл. */
+    suspend fun mediaFile(chatId: Long, mediaId: String): File? = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank()) return@withContext null
+        val dest = File(container.mediaCache, mediaId)
+        if (dest.exists() && dest.length() > 0) return@withContext dest
+        var key = crypto.cached(chatId)?.key
+        if (key == null) {
+            val peerId = _chats.value.find { it.id == chatId }?.peer?.id
+                ?: _activeChat.value?.takeIf { it.id == chatId }?.peer?.id
+            if (peerId != null) {
+                ensureChatKey(chatId, peerId)
+                key = crypto.cached(chatId)?.key
+            }
+        }
+        if (key == null) return@withContext null
+        runCatching { api.downloadMedia(chatId, mediaId, dest, crypto, key) }
+            .getOrNull()
+            ?.takeIf { it.exists() && it.length() > 0 }
+    }
+
+    private fun contentSize(resolver: ContentResolver, uri: Uri): Long {
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getLong(0)
+            }
+        }
+        runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { return it.length }
+        }
+        return -1
+    }
+
+    private suspend fun clearMediaCache() = withContext(Dispatchers.IO) {
+        runCatching { container.mediaCache.listFiles()?.forEach { it.delete() } }
     }
 
     fun loadOlder() {
@@ -735,6 +859,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 lastMarkedRead.clear()
                 crypto.clearCache()
                 withContext(Dispatchers.IO) { runCatching { messageStore.clearAll() } }
+            clearMediaCache()
                 _encryptedChats.value = emptySet()
                 _chats.value = emptyList()
                 _messages.value = emptyList()
@@ -780,7 +905,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 val chatId = event.long("chatId") ?: return
                 val messageId = event.long("messageId") ?: return
                 val stamp = System.currentTimeMillis()
-                viewModelScope.launch(Dispatchers.IO) { runCatching { messageStore.markDeleted(messageId, stamp) } }
+                val cachedMediaId = _messages.value.find { it.id == messageId }?.mediaId
+                    ?: _chats.value.find { it.lastMessage?.id == messageId }?.lastMessage?.mediaId
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { messageStore.markDeleted(messageId, stamp) }
+                    if (cachedMediaId != null) {
+                        runCatching { File(container.mediaCache, cachedMediaId).delete() }
+                    }
+                }
                 _messages.update { list ->
                     list.map {
                         if (it.id == messageId) it.copy(text = null, deletedAt = stamp) else it
@@ -995,6 +1127,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             lastMarkedRead.clear()
             crypto.clearCache()
             withContext(Dispatchers.IO) { runCatching { messageStore.clearAll() } }
+            clearMediaCache()
             _encryptedChats.value = emptySet()
             _chats.value = emptyList()
             _messages.value = emptyList()
@@ -1030,6 +1163,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private fun JsonObject.string(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
 
     companion object {
+        private const val MAX_MEDIA_BYTES = 30L * 1024 * 1024
+
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

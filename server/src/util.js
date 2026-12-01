@@ -101,6 +101,7 @@ export function messageJson(row) {
     text: row.deleted_at ? null : row.text,
     kind: row.kind || 'text',
     enc: Boolean(row.enc),
+    mediaId: row.media_id || null,
     clientId: row.client_id || null,
     createdAt: Number(row.created_at),
     editedAt: row.edited_at ? Number(row.edited_at) : null,

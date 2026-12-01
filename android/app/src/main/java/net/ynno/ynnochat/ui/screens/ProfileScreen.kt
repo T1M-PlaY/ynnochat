@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import net.ynno.ynnochat.BuildConfig
 import net.ynno.ynnochat.ui.AuthUiState
 import net.ynno.ynnochat.ui.MainViewModel
 import net.ynno.ynnochat.ui.components.ErrorText
@@ -270,7 +271,7 @@ fun ProfileScreen(vm: MainViewModel, auth: AuthUiState, onBack: () -> Unit) {
                 Text("Удалить аккаунт", color = YnnoDanger.copy(alpha = 0.85f), fontSize = 13.sp)
             }
 
-            Text("Ynnochat 1.2.0", color = YnnoTextDim.copy(alpha = 0.6f), fontSize = 11.sp)
+            Text("Ynnochat ${BuildConfig.VERSION_NAME}", color = YnnoTextDim.copy(alpha = 0.6f), fontSize = 11.sp)
             Spacer(Modifier.height(28.dp))
         }
     }

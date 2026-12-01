@@ -58,7 +58,9 @@ class Client {
 }
 
 async function connect(token) {
-  const ws = new WebSocket(`${WS_BASE}/ws?token=${token}`);
+  const ws = new WebSocket(`${WS_BASE}/ws`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   const client = new Client(ws);
   await new Promise((resolve, reject) => {
     ws.once('open', resolve);

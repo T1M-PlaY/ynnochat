@@ -42,14 +42,16 @@ function bool(name, fallback) {
 }
 
 export const config = {
-  version: '1.2.0',
+  version: '1.3.0',
   host: process.env.HOST || '0.0.0.0',
   port: int('PORT', 8080),
   dbPath: process.env.DB_PATH || path.join(root, 'data', 'ynnochat.db'),
+  mediaDir: process.env.MEDIA_DIR || path.join(root, 'data', 'media'),
   apkPath: process.env.APK_PATH || path.resolve(root, '..', 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk'),
   tokenTtlDays: int('TOKEN_TTL_DAYS', 30),
   registrationOpen: bool('REGISTRATION_OPEN', true),
   maxMessageLength: int('MAX_MESSAGE_LENGTH', 4000),
+  maxMediaBytes: int('MAX_MEDIA_BYTES', 30 * 1024 * 1024),
   maxDisplayNameLength: 40,
   trustProxy: bool('TRUST_PROXY', false),
   root,

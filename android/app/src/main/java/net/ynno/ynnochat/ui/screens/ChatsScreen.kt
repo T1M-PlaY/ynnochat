@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -51,6 +52,7 @@ import net.ynno.ynnochat.ui.components.formatChatTime
 import net.ynno.ynnochat.ui.theme.YnnoBlack
 import net.ynno.ynnochat.ui.theme.YnnoGreen
 import net.ynno.ynnochat.ui.theme.YnnoInk
+import net.ynno.ynnochat.ui.theme.YnnoOutline
 import net.ynno.ynnochat.ui.theme.YnnoText
 import net.ynno.ynnochat.ui.theme.YnnoTextDim
 
@@ -214,68 +216,88 @@ private fun ChatRow(chat: ChatDto, meId: String?, onClick: () -> Unit) {
         last == null -> "Нет сообщений"
         last.deletedAt != null -> "Сообщение удалено"
         last.locked -> "🔒 Зашифрованное сообщение"
+        last.kind == "image" -> {
+            val prefix = if (last.senderId == meId) "Вы: " else ""
+            prefix + "📷 Фото"
+        }
+        last.kind == "video" -> {
+            val prefix = if (last.senderId == meId) "Вы: " else ""
+            prefix + "🎬 Видео"
+        }
         else -> {
             val prefix = if (last.senderId == meId) "Вы: " else ""
             prefix + (last.text ?: "")
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        UserAvatar(chat.peer, 56.dp)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = chat.peer.displayName.ifBlank { chat.peer.username },
-                    color = YnnoText,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (chat.unread > 0) YnnoGreen.copy(alpha = 0.045f) else Color.Transparent,
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = formatChatTime(last?.createdAt ?: chat.createdAt),
-                    color = YnnoTextDim,
-                    fontSize = 11.sp,
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = preview,
-                    color = if (chat.unread > 0) YnnoText else YnnoTextDim,
-                    fontSize = 13.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (chat.unread > 0) {
+                .clickable(onClick = onClick)
+                .padding(horizontal = 18.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            UserAvatar(chat.peer, 56.dp)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = chat.peer.displayName.ifBlank { chat.peer.username },
+                        color = YnnoText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(YnnoGreen)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (chat.unread > 99) "99+" else chat.unread.toString(),
-                            color = YnnoInk,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                    Text(
+                        text = formatChatTime(last?.createdAt ?: chat.createdAt),
+                        color = if (chat.unread > 0) YnnoGreen else YnnoTextDim,
+                        fontSize = 11.sp,
+                        fontWeight = if (chat.unread > 0) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = preview,
+                        color = if (chat.unread > 0) YnnoText else YnnoTextDim,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (chat.unread > 0) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (chat.unread > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(YnnoGreen)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (chat.unread > 99) "99+" else chat.unread.toString(),
+                                color = YnnoInk,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             }
         }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 88.dp, end = 18.dp),
+            thickness = 0.7.dp,
+            color = YnnoOutline.copy(alpha = 0.55f),
+        )
     }
 }
