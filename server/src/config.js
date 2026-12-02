@@ -41,8 +41,18 @@ function bool(name, fallback) {
   return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
 }
 
+// Версия всегда берётся из package.json, чтобы /health не отставал от релиза.
+function packageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    return typeof pkg.version === 'string' ? pkg.version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
 export const config = {
-  version: '1.3.0',
+  version: packageVersion(),
   host: process.env.HOST || '0.0.0.0',
   port: int('PORT', 8080),
   dbPath: process.env.DB_PATH || path.join(root, 'data', 'ynnochat.db'),

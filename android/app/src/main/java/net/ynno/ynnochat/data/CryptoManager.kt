@@ -13,6 +13,10 @@ import com.google.crypto.tink.aead.AeadKeyTemplates
 import com.google.crypto.tink.config.TinkConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -62,7 +66,9 @@ class CryptoManager(context: Context) {
     fun publicKeyJson(): String {
         val out = ByteArrayOutputStream()
         CleartextKeysetHandle.write(keyset.publicKeysetHandle, JsonKeysetWriter.withOutputStream(out))
-        return out.toString("UTF-8")
+        // Tink добавляет перевод строки в конец. Сервер его обрезает, поэтому
+        // без trim локальный ключ и ключ с сервера давали бы разные отпечатки.
+        return out.toString("UTF-8").trim()
     }
 
     /** Оборачивает ключ чата публичным ключом получателя. */
@@ -178,11 +184,12 @@ class CryptoManager(context: Context) {
     }.getOrNull()
 
     /**
-     * «Код безопасности» — SHA-256 от двух публичных ключей в стабильном
-     * порядке. Если у обоих собеседников код совпадает, ключи не подменялись.
+     * «Код безопасности» — SHA-256 от публичных ключей обоих участников в
+     * стабильном порядке. Сравниваем именно материал ключей, а не JSON:
+     * пробелы, переводы строк и порядок полей не должны влиять на код.
      */
     fun safetyNumber(firstPublicKey: String, secondPublicKey: String): String {
-        val ordered = listOf(firstPublicKey, secondPublicKey).sorted()
+        val ordered = listOf(keyMaterial(firstPublicKey), keyMaterial(secondPublicKey)).sorted()
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("${ordered[0]}\n${ordered[1]}".toByteArray(Charsets.UTF_8))
         val digits = java.math.BigInteger(1, digest)
@@ -190,6 +197,29 @@ class CryptoManager(context: Context) {
             .toString()
             .padStart(60, '0')
         return digits.chunked(5).joinToString(" ")
+    }
+
+    /** Совпадают ли два публичных ключа по содержимому, без учёта форматирования. */
+    fun samePublicKey(first: String, second: String): Boolean =
+        keyMaterial(first) == keyMaterial(second)
+
+    /**
+     * Достаёт из keyset JSON сами публичные ключи (typeUrl + value). Так
+     * отпечаток не зависит от пробелов, порядка полей и keyId.
+     */
+    private fun keyMaterial(publicKeyJson: String): String {
+        val trimmed = publicKeyJson.trim()
+        val root = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(trimmed).jsonObject
+        }.getOrNull() ?: return trimmed
+        val keys = root["key"]?.jsonArray ?: return trimmed
+        val parts = keys.mapNotNull { element ->
+            val keyData = element.jsonObject["keyData"]?.jsonObject ?: return@mapNotNull null
+            val typeUrl = keyData["typeUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val value = keyData["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (value.isEmpty()) null else "$typeUrl:$value"
+        }
+        return if (parts.isEmpty()) trimmed else parts.sorted().joinToString("\n")
     }
 
     companion object {

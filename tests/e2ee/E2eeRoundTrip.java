@@ -6,6 +6,10 @@ import com.google.crypto.tink.JsonKeysetWriter;
 import com.google.crypto.tink.KeysetHandle;
 import com.google.crypto.tink.config.TinkConfig;
 import com.google.crypto.tink.hybrid.HybridKeyTemplates;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -14,8 +18,11 @@ import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Проверка криптосхемы Ynnochat на JVM: Tink ECIES оборачивает ключ чата,
@@ -61,6 +68,9 @@ public final class E2eeRoundTrip {
         String codeAB = safetyNumber(alicePublic, bobPublic);
         String codeBA = safetyNumber(bobPublic, alicePublic);
         check(codeAB.equals(codeBA), "код безопасности не зависит от порядка ключей");
+        check(safetyNumber(alicePublic, bobPublic.trim())
+                .equals(safetyNumber(bobPublic, alicePublic.trim())),
+                "код не зависит от перевода строки в конце ключа");
         check(codeAB.split(" ").length == 12, "код безопасности: 12 групп по 5 цифр");
         String carolPublic = publicJson(KeysetHandle.generateNew(
                 HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM));
@@ -71,7 +81,7 @@ public final class E2eeRoundTrip {
     }
 
     private static String safetyNumber(String first, String second) throws Exception {
-        String[] ordered = {first, second};
+        String[] ordered = {keyMaterial(first), keyMaterial(second)};
         Arrays.sort(ordered);
         byte[] digest = MessageDigest.getInstance("SHA-256")
                 .digest((ordered[0] + "\n" + ordered[1]).getBytes("UTF-8"));
@@ -83,6 +93,28 @@ public final class E2eeRoundTrip {
             out.append(digits, i, i + 5);
         }
         return out.toString();
+    }
+
+    /**
+     * Публичные ключи без оболочки JSON: typeUrl + value. Именно так считает
+     * CryptoManager.kt, поэтому пробелы и переводы строк не ломают код.
+     */
+    private static String keyMaterial(String json) {
+        try {
+            JsonObject root = JsonParser.parseString(json.trim()).getAsJsonObject();
+            JsonArray keys = root.getAsJsonArray("key");
+            List<String> parts = new ArrayList<>();
+            for (JsonElement element : keys) {
+                JsonObject keyData = element.getAsJsonObject().getAsJsonObject("keyData");
+                String typeUrl = keyData.get("typeUrl").getAsString();
+                String value = keyData.get("value").getAsString();
+                if (!value.isEmpty()) parts.add(typeUrl + ":" + value);
+            }
+            Collections.sort(parts);
+            return parts.isEmpty() ? json.trim() : String.join("\n", parts);
+        } catch (Exception error) {
+            return json.trim();
+        }
     }
 
     private static String publicJson(KeysetHandle handle) throws Exception {

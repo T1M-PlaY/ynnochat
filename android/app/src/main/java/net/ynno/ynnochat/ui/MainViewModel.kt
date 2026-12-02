@@ -230,7 +230,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         _auth.update {
             it.copy(stage = AuthStage.LOGGED_IN, me = user, busy = false, error = null)
         }
-        realtime.connect(api.wsUrl())
+        realtime.connect(api.wsUrl(), token)
         viewModelScope.launch { refreshChatsInternal() }
         publishDeviceKey()
     }
@@ -238,7 +238,12 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private fun publishDeviceKey() {
         viewModelScope.launch {
             runCatching {
+                val meId = _auth.value.me?.id ?: return@runCatching
                 withContext(Dispatchers.IO) { api.putPublicKey(crypto.publicKeyJson()) }
+                val stored = withContext(Dispatchers.IO) { api.userKey(meId).publicKey }
+                if (!crypto.samePublicKey(stored, crypto.publicKeyJson())) {
+                    emitMessage("Не удалось опубликовать ключ шифрования. Проверьте связь и войдите снова.")
+                }
             }
         }
     }
@@ -802,8 +807,26 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             _safetyError.value = null
             _safetyNumber.value = null
             try {
-                val peerKey = withContext(Dispatchers.IO) { api.userKey(peerId).publicKey }
+                val myId = _auth.value.me?.id
                 val myKey = withContext(Dispatchers.IO) { crypto.publicKeyJson() }
+                if (myId != null) {
+                    val myServerKey = try {
+                        withContext(Dispatchers.IO) { api.userKey(myId).publicKey }
+                    } catch (error: ApiException) {
+                        if (error.status == 404) {
+                            _safetyError.value =
+                                "Ключ этого устройства ещё не опубликован на сервере. Войдите в аккаунт заново."
+                            return@launch
+                        }
+                        throw error
+                    }
+                    if (!crypto.samePublicKey(myKey, myServerKey)) {
+                        _safetyError.value =
+                            "Ключ на сервере не совпадает с ключом этого устройства. Выйдите из аккаунта и войдите снова."
+                        return@launch
+                    }
+                }
+                val peerKey = withContext(Dispatchers.IO) { api.userKey(peerId).publicKey }
                 _safetyNumber.value = withContext(Dispatchers.Default) {
                     crypto.safetyNumber(myKey, peerKey)
                 }
