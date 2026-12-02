@@ -8,7 +8,9 @@ Fedora, Ubuntu или WSL2. Доступ — по **8-значному ID**, **@
 безопасности», новый значок приложения.
 
 **Скачать APK:** [последний релиз](https://github.com/T1M-PlaY/ynnochat/releases/latest)
-(Android 8.0+, устанавливается поверх предыдущей версии).
+· [прямая ссылка](https://github.com/T1M-PlaY/ynnochat/releases/latest/download/Ynnochat.apk)
+(Android 8.0+, устанавливается поверх предыдущей версии). Для совпадения
+«кода безопасности» обновите приложение на обоих устройствах.
 
 ---
 
