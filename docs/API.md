@@ -120,17 +120,21 @@ ID изменить нельзя: сервер игнорирует любые �
 { "id": 42, "chatId": 1, "senderId": "12345678", "text": "Привет", "kind": "text", "enc": false, "mediaId": null, "clientId": "…", "createdAt": 1790000000000, "editedAt": null, "deletedAt": null }
 ```
 
-### Медиа (фото и видео)
+### Медиа (фото, видео, голосовые)
 
 1. Клиент шифрует файл ключом чата кусками по 512 КиБ (AES-256-GCM) и
    отправляет шифротекст на `POST /chats/:id/media` с заголовком
    `Content-Type: application/octet-stream` и `Content-Length`.
    Ответ `201`: `{ "mediaId": "<32 hex>", "size": 123456 }`.
-2. Затем отправляет сообщение с `kind: "image" | "video"`, `mediaId` и
-   `enc: true`. Поле `text` — зашифрованный JSON с метаданными
-   (`mediaId`, `mime`, `caption` и т.п.). Сервер его не читает.
+2. Затем отправляет сообщение с `kind: "image" | "video" | "voice"`, `mediaId`
+   и `enc: true`. Поле `text` — зашифрованный JSON с метаданными
+   (`mediaId`, `mime`, `durationMs`, `caption` и т.п.). Сервер его не читает.
 3. Собеседник скачивает `GET /chats/:id/media/:mediaId` и расшифровывает
    локально.
+
+Голосовое сообщение — это `kind: "voice"`, `mime: "audio/mp4"` и
+`durationMs` в зашифрованном payload. На Android используется AAC в m4a,
+до 5 минут; серверу тип содержимого неизвестен, он хранит только шифротекст.
 
 Ограничения: 30 МБ на файл (настраивается `MAX_MEDIA_BYTES`),
 20 загрузок в минуту на пользователя, только участники чата, только

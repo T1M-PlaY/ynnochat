@@ -281,6 +281,11 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         _auth.update { it.copy(error = null) }
     }
 
+    /** Короткое сообщение в snackbar — например, про разрешение микрофона. */
+    fun showNotice(text: String) {
+        emitMessage(text)
+    }
+
     fun logout() {
         viewModelScope.launch {
             runCatching { api.logout() }
@@ -562,49 +567,120 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     emitMessage("Файл больше 30 МБ")
                     return@launch
                 }
-                val chat = _activeChat.value ?: _chats.value.find { it.id == chatId }
-                if (chat != null) ensureChatKey(chatId, chat.peer.id)
-                val chatKey = crypto.cached(chatId)?.key
-                if (chatKey == null) {
-                    emitMessage("Медиа можно отправлять только в зашифрованном чате — собеседнику нужно обновить приложение")
+                uploadAndSend(chatId, uri, mime, kind, caption, durationMs = 0L)
+            } catch (error: Throwable) {
+                handleApiError(error)
+            }
+        }
+    }
+
+    /**
+     * Отправка голосового сообщения. Запись уже лежит во временном файле,
+     * дальше используется тот же шифрованный медиа-пайплайн, что у видео.
+     */
+    fun sendVoice(file: java.io.File, durationMs: Long) {
+        val chatId = activeChatInternal ?: return
+        if (_upload.value != null) {
+            file.delete()
+            return
+        }
+        if (durationMs < MIN_VOICE_MS) {
+            file.delete()
+            emitMessage("Запись слишком короткая")
+            return
+        }
+        if (durationMs > MAX_VOICE_MS) {
+            file.delete()
+            emitMessage("Голосовое сообщение длиннее 5 минут")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val size = file.length()
+                if (size <= 0) {
+                    emitMessage("Пустая запись")
                     return@launch
                 }
-
-                _upload.value = MediaUploadUi(0f, kind)
-                val uploaded = api.uploadMedia(
+                if (size > MAX_MEDIA_BYTES) {
+                    emitMessage("Запись больше 30 МБ")
+                    return@launch
+                }
+                uploadAndSend(
                     chatId = chatId,
-                    plainSize = size,
-                    crypto = crypto,
-                    key = chatKey,
-                    openStream = {
-                        resolver.openInputStream(uri) ?: throw IOException("Не удалось открыть файл")
-                    },
-                ) { progress -> _upload.value = MediaUploadUi(progress, kind) }
-
-                val payload = json.encodeToString(
-                    MediaPayload(
-                        mediaId = uploaded.mediaId,
-                        mime = mime,
-                        caption = caption.trim().take(500),
-                    ),
+                    uri = Uri.fromFile(file),
+                    mime = "audio/mp4",
+                    kind = "voice",
+                    caption = "",
+                    durationMs = durationMs,
                 )
-                val encrypted = crypto.encrypt(chatKey, payload)
-                val sent = api.sendMessage(
-                    chatId = chatId,
-                    text = encrypted,
-                    clientId = UUID.randomUUID().toString(),
-                    enc = true,
-                    kind = kind,
-                    mediaId = uploaded.mediaId,
-                )
-                val message = sent.copy(text = payload, decrypted = true, locked = false)
-                upsertMessage(message)
-                applyLastMessage(chatId, message)
             } catch (error: Throwable) {
                 handleApiError(error)
             } finally {
-                _upload.value = null
+                file.delete()
             }
+        }
+    }
+
+    private suspend fun uploadAndSend(
+        chatId: Long,
+        uri: Uri,
+        mime: String,
+        kind: String,
+        caption: String,
+        durationMs: Long,
+    ) {
+        val chat = _activeChat.value ?: _chats.value.find { it.id == chatId }
+        if (chat != null) ensureChatKey(chatId, chat.peer.id)
+        val chatKey = crypto.cached(chatId)?.key
+        if (chatKey == null) {
+            emitMessage("Медиа можно отправлять только в зашифрованном чате — собеседнику нужно обновить приложение")
+            return
+        }
+        val resolver = container.appContext.contentResolver
+        val size = if (uri.scheme == "file") {
+            uri.path?.let { java.io.File(it).length() } ?: -1L
+        } else {
+            contentSize(resolver, uri)
+        }
+        if (size <= 0) {
+            emitMessage("Не удалось определить размер файла")
+            return
+        }
+
+        _upload.value = MediaUploadUi(0f, kind)
+        try {
+            val uploaded = api.uploadMedia(
+                chatId = chatId,
+                plainSize = size,
+                crypto = crypto,
+                key = chatKey,
+                openStream = {
+                    resolver.openInputStream(uri) ?: throw IOException("Не удалось открыть файл")
+                },
+            ) { progress -> _upload.value = MediaUploadUi(progress, kind) }
+
+            val payload = json.encodeToString(
+                MediaPayload(
+                    mediaId = uploaded.mediaId,
+                    mime = mime,
+                    durationMs = durationMs,
+                    caption = caption.trim().take(500),
+                ),
+            )
+            val encrypted = crypto.encrypt(chatKey, payload)
+            val sent = api.sendMessage(
+                chatId = chatId,
+                text = encrypted,
+                clientId = UUID.randomUUID().toString(),
+                enc = true,
+                kind = kind,
+                mediaId = uploaded.mediaId,
+            )
+            val message = sent.copy(text = payload, decrypted = true, locked = false)
+            upsertMessage(message)
+            applyLastMessage(chatId, message)
+        } finally {
+            _upload.value = null
         }
     }
 
@@ -1187,6 +1263,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     companion object {
         private const val MAX_MEDIA_BYTES = 30L * 1024 * 1024
+        private const val MIN_VOICE_MS = 500L
+        private const val MAX_VOICE_MS = 5L * 60L * 1000L
 
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

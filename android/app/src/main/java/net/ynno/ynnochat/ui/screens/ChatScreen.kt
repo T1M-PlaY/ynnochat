@@ -1,13 +1,18 @@
 package net.ynno.ynnochat.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.os.SystemClock
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -52,6 +57,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,6 +78,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -84,6 +92,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -95,11 +105,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import net.ynno.ynnochat.data.MediaPayload
 import net.ynno.ynnochat.data.MessageDto
+import net.ynno.ynnochat.data.VoiceRecorder
 import net.ynno.ynnochat.ui.MainViewModel
 import java.io.File
 import net.ynno.ynnochat.ui.components.DayDivider
@@ -119,6 +131,8 @@ import net.ynno.ynnochat.ui.theme.YnnoSurfaceHigh
 import net.ynno.ynnochat.ui.theme.YnnoText
 import net.ynno.ynnochat.ui.theme.YnnoTextDim
 
+private const val MAX_VOICE_MS = 5L * 60L * 1000L
+
 @Composable
 fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfile: (String) -> Unit) {
     val chat by vm.activeChat.collectAsStateWithLifecycle()
@@ -137,15 +151,68 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
     var deleting by remember { mutableStateOf<MessageDto?>(null) }
     var viewer by remember { mutableStateOf<MediaViewerState?>(null) }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
     var firstScrollDone by remember(chatId) { mutableStateOf(false) }
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.sendMedia(uri)
     }
 
+    val recorder = remember { VoiceRecorder(context) }
+    var recording by remember { mutableStateOf<VoiceRecorder.Active?>(null) }
+    var recordingElapsed by remember { mutableLongStateOf(0L) }
+
+    val startRecording = {
+        keyboard?.hide()
+        runCatching { recorder.start() }
+            .onSuccess {
+                recording = it
+                recordingElapsed = 0L
+            }
+            .onFailure { vm.showNotice("Не удалось начать запись. Проверьте микрофон") }
+    }
+
+    val recordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            startRecording()
+        } else {
+            vm.showNotice("Без доступа к микрофону голосовые сообщения не записать")
+        }
+    }
+
+    val stopAndSendRecording = {
+        val active = recording
+        if (active != null) {
+            recording = null
+            val result = recorder.stop()
+            if (result == null) {
+                vm.showNotice("Запись слишком короткая")
+            } else {
+                vm.sendVoice(result.file, result.durationMs)
+            }
+        }
+    }
+
+    LaunchedEffect(recording?.file?.path) {
+        val active = recording ?: return@LaunchedEffect
+        while (recording?.file?.path == active.file.path) {
+            val elapsed = SystemClock.elapsedRealtime() - active.startedAt
+            recordingElapsed = elapsed
+            if (elapsed >= MAX_VOICE_MS) {
+                stopAndSendRecording()
+                break
+            }
+            delay(100)
+        }
+    }
+
     LaunchedEffect(chatId) { vm.openChat(chatId) }
     DisposableEffect(chatId) {
-        onDispose { vm.closeChat(chatId) }
+        onDispose {
+            recorder.cancel()
+            vm.closeChat(chatId)
+        }
     }
 
     LaunchedEffect(messages.lastOrNull()?.id) {
@@ -358,7 +425,11 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                         .padding(horizontal = 20.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = if (info?.kind == "video") "Отправка видео…" else "Отправка фото…",
+                        text = when (info?.kind) {
+                            "video" -> "Отправка видео…"
+                            "voice" -> "Отправка голосового…"
+                            else -> "Отправка фото…"
+                        },
                         color = YnnoTextDim,
                         fontSize = 11.sp,
                     )
@@ -372,74 +443,105 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(YnnoSurface)
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                IconButton(
-                    onClick = {
-                        mediaPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                        )
+            if (recording != null) {
+                RecordingBar(
+                    elapsedMs = recordingElapsed,
+                    onCancel = {
+                        recorder.cancel()
+                        recording = null
                     },
-                    enabled = upload == null,
-                ) {
-                    Icon(
-                        Icons.Rounded.AddPhotoAlternate,
-                        contentDescription = "Прикрепить фото или видео",
-                        tint = if (upload == null) YnnoGreen else YnnoTextDim,
-                    )
-                }
-                TextField(
-                    value = draft,
-                    onValueChange = {
-                        draft = it
-                        if (it.isNotBlank()) vm.notifyTyping()
-                    },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Сообщение…", color = YnnoTextDim) },
-                    shape = RoundedCornerShape(24.dp),
-                    maxLines = 5,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = YnnoSurfaceHigh,
-                        unfocusedContainerColor = YnnoSurfaceHigh,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        focusedTextColor = YnnoText,
-                        unfocusedTextColor = YnnoText,
-                        cursorColor = YnnoGreen,
-                        focusedPlaceholderColor = YnnoTextDim,
-                        unfocusedPlaceholderColor = YnnoTextDim,
-                    ),
+                    onSend = stopAndSendRecording,
                 )
-                Spacer(Modifier.width(8.dp))
-                FilledIconButton(
-                    onClick = {
-                        val text = draft.trim()
-                        if (text.isNotEmpty()) {
-                            vm.sendMessage(text)
-                            draft = ""
-                        }
-                    },
-                    enabled = draft.isNotBlank(),
-                    modifier = Modifier.size(48.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = YnnoGreen,
-                        contentColor = YnnoInk,
-                        disabledContainerColor = YnnoSurfaceHigh,
-                        disabledContentColor = YnnoTextDim,
-                    ),
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(YnnoSurface)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Отправить",
-                        modifier = Modifier.size(21.dp),
+                    IconButton(
+                        onClick = {
+                            mediaPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                            )
+                        },
+                        enabled = upload == null,
+                    ) {
+                        Icon(
+                            Icons.Rounded.AddPhotoAlternate,
+                            contentDescription = "Прикрепить фото или видео",
+                            tint = if (upload == null) YnnoGreen else YnnoTextDim,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO,
+                                ) == PackageManager.PERMISSION_GRANTED
+                            ) {
+                                startRecording()
+                            } else {
+                                recordPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        enabled = upload == null,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Mic,
+                            contentDescription = "Записать голосовое",
+                            tint = if (upload == null) YnnoGreen else YnnoTextDim,
+                        )
+                    }
+                    TextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it
+                            if (it.isNotBlank()) vm.notifyTyping()
+                        },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Сообщение…", color = YnnoTextDim) },
+                        shape = RoundedCornerShape(24.dp),
+                        maxLines = 5,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = YnnoSurfaceHigh,
+                            unfocusedContainerColor = YnnoSurfaceHigh,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            focusedTextColor = YnnoText,
+                            unfocusedTextColor = YnnoText,
+                            cursorColor = YnnoGreen,
+                            focusedPlaceholderColor = YnnoTextDim,
+                            unfocusedPlaceholderColor = YnnoTextDim,
+                        ),
                     )
+                    Spacer(Modifier.width(8.dp))
+                    FilledIconButton(
+                        onClick = {
+                            val text = draft.trim()
+                            if (text.isNotEmpty()) {
+                                vm.sendMessage(text)
+                                draft = ""
+                            }
+                        },
+                        enabled = draft.isNotBlank(),
+                        modifier = Modifier.size(48.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = YnnoGreen,
+                            contentColor = YnnoInk,
+                            disabledContainerColor = YnnoSurfaceHigh,
+                            disabledContentColor = YnnoTextDim,
+                        ),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Отправить",
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
             }
         }
@@ -513,6 +615,61 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
 
     viewer?.let { state ->
         MediaViewerDialog(state, onDismiss = { viewer = null })
+    }
+}
+
+@Composable
+private fun RecordingBar(
+    elapsedMs: Long,
+    onCancel: () -> Unit,
+    onSend: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(YnnoSurface)
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onCancel) {
+            Icon(Icons.Rounded.Close, contentDescription = "Отменить запись", tint = YnnoTextDim)
+        }
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(YnnoDanger),
+        )
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Запись ${formatDuration(elapsedMs)}",
+                color = YnnoText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Нажмите ➤, чтобы отправить · максимум 5:00",
+                color = YnnoTextDim,
+                fontSize = 10.5.sp,
+            )
+        }
+        FilledIconButton(
+            onClick = onSend,
+            modifier = Modifier.size(48.dp),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = YnnoGreen,
+                contentColor = YnnoInk,
+            ),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Rounded.Send,
+                contentDescription = "Отправить голосовое",
+                modifier = Modifier.size(21.dp),
+            )
+        }
     }
 }
 
@@ -593,8 +750,10 @@ private fun MessageBubble(
                     Text(
                         text = when {
                             deleted -> "Сообщение удалено"
+                            message.locked && message.kind == "voice" -> "🔒 Голосовое сообщение"
                             message.locked && message.kind != "text" -> "🔒 Медиа"
                             message.locked -> "🔒 Зашифрованное сообщение"
+                            message.kind == "voice" -> "Голосовое сообщение"
                             message.kind != "text" -> "Медиа недоступно"
                             else -> message.text ?: ""
                         },
@@ -753,7 +912,9 @@ private fun MediaContent(
         return
     }
 
-    if (payload.mime.startsWith("video/")) {
+    if (message.kind == "voice" || payload.mime.startsWith("audio/")) {
+        VoiceContent(loaded, payload, isMine)
+    } else if (payload.mime.startsWith("video/")) {
         VideoPreview(loaded, payload, isMine) { onOpen(loaded, payload.mime) }
     } else {
         val bitmap by produceState<Bitmap?>(null, loaded.path) {
@@ -787,6 +948,105 @@ private fun MediaContent(
                     .clip(RoundedCornerShape(14.dp))
                     .clickable { onOpen(loaded, payload.mime) },
             )
+        }
+    }
+}
+
+@Composable
+private fun VoiceContent(file: File, payload: MediaPayload, isMine: Boolean) {
+    val player = remember(file.path) {
+        runCatching {
+            MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+            }
+        }.getOrNull()
+    }
+    var playing by remember(file.path) { mutableStateOf(false) }
+    var position by remember(file.path) { mutableLongStateOf(0L) }
+    val total = remember(file.path, player, payload.durationMs) {
+        val fromPlayer = runCatching { player?.duration?.toLong() ?: 0L }.getOrDefault(0L)
+        if (fromPlayer > 0L) fromPlayer else payload.durationMs
+    }
+
+    DisposableEffect(player) {
+        player?.setOnCompletionListener {
+            playing = false
+            position = 0L
+        }
+        player?.setOnErrorListener { _, _, _ ->
+            playing = false
+            true
+        }
+        onDispose { runCatching { player?.release() } }
+    }
+
+    LaunchedEffect(playing, player) {
+        if (playing && player != null) {
+            while (playing) {
+                position = runCatching { player.currentPosition.toLong() }.getOrDefault(0L)
+                delay(100)
+            }
+        }
+    }
+
+    val foreground = if (isMine) YnnoInk else YnnoText
+    val accent = if (isMine) YnnoInk else YnnoGreen
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = player != null) {
+                val mediaPlayer = player ?: return@clickable
+                if (playing) {
+                    mediaPlayer.pause()
+                    position = mediaPlayer.currentPosition.toLong()
+                    playing = false
+                } else {
+                    if (total > 0L && mediaPlayer.currentPosition >= total - 100L) mediaPlayer.seekTo(0)
+                    runCatching { mediaPlayer.start() }.onSuccess { playing = true }
+                }
+            }
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (playing) "Пауза" else "Воспроизвести",
+                tint = accent,
+                modifier = Modifier.size(25.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            LinearProgressIndicator(
+                progress = {
+                    if (total > 0L) (position.toFloat() / total).coerceIn(0f, 1f) else 0f
+                },
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+                color = accent,
+                trackColor = foreground.copy(alpha = 0.18f),
+            )
+            Spacer(Modifier.height(5.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = formatDuration(if (position > 0L) position else total),
+                    color = foreground.copy(alpha = 0.8f),
+                    fontSize = 11.sp,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "Голосовое",
+                    color = foreground.copy(alpha = 0.65f),
+                    fontSize = 10.5.sp,
+                )
+            }
         }
     }
 }

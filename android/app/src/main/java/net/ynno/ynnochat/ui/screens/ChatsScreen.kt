@@ -224,6 +224,10 @@ private fun ChatRow(chat: ChatDto, meId: String?, onClick: () -> Unit) {
             val prefix = if (last.senderId == meId) "Вы: " else ""
             prefix + "🎬 Видео"
         }
+        last.kind == "voice" -> {
+            val prefix = if (last.senderId == meId) "Вы: " else ""
+            prefix + "🎤 Голосовое сообщение"
+        }
         else -> {
             val prefix = if (last.senderId == meId) "Вы: " else ""
             prefix + (last.text ?: "")

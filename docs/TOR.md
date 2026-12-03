@@ -37,7 +37,7 @@ sudo bash server/scripts/tor-setup.sh
 ```bash
 curl --socks5-hostname 127.0.0.1:9050 \
   http://<адрес>.onion/api/v1/health
-# {"ok":true,"version":"1.3.1",...}
+# {"ok":true,"version":"1.4.0",...}
 ```
 
 Адрес хранится в `/var/lib/tor/ynnochat/hostname`. Он постоянный, пока не

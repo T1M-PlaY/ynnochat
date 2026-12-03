@@ -17,6 +17,9 @@ const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MEDIA_ID_RE = /^[a-f0-9]{32}$/;
+// Типы сообщений, у которых есть зашифрованный файл. Голосовое сообщение
+// использует тот же медиа-пайплайн, что фото и видео.
+const MEDIA_KINDS = new Set(['image', 'video', 'voice']);
 
 function newMediaId() {
   return crypto.randomBytes(16).toString('hex');
@@ -415,9 +418,9 @@ export function registerRoutes(router) {
     return { body: { chat: chatJson(row) } };
   });
 
-  // ── Медиа (фото и видео) ─────────────────────────────────────────────────
+  // ── Медиа (фото, видео, голосовые) ───────────────────────────────────────
   // Файл приходит уже зашифрованным ключом чата: сервер видит только поток
-  // байтов и не может восстановить ни изображение, ни видео.
+  // байтов и не может восстановить ни изображение, ни видео, ни голос.
   router.post('/api/v1/chats/:id/media', async ({ req, params, user }) => {
     const chatId = Number(params.id);
     membershipOr404(chatId, user.id);
@@ -522,7 +525,7 @@ export function registerRoutes(router) {
 
     let kind = 'text';
     let mediaId = null;
-    if (body.kind === 'image' || body.kind === 'video') {
+    if (MEDIA_KINDS.has(body.kind)) {
       if (!enc) {
         throw new HttpError(400, 'media_requires_encryption',
           'Медиа можно отправлять только в зашифрованном чате');

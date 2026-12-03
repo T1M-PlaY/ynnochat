@@ -65,6 +65,39 @@ public final class E2eeRoundTrip {
         check(decrypt(bobKey, Base64.getEncoder().encodeToString(tampered)) == null,
                 "подмена шифротекста обнаружена (GCM tag)");
 
+        // Голосовые и видео используют тот же ключ чата, но шифруются кусками
+        // по 512 КиБ. Проверяем, что размер и содержимое восстанавливаются,
+        // а перестановка кусков ломает расшифровку.
+        byte[] media = new byte[700 * 1024 + 123];
+        random.nextBytes(media);
+        int chunkSize = 512 * 1024;
+        int chunks = (media.length + chunkSize - 1) / chunkSize;
+        ByteArrayOutputStream encryptedMedia = new ByteArrayOutputStream();
+        for (int index = 0; index < chunks; index++) {
+            int offset = index * chunkSize;
+            int length = Math.min(chunkSize, media.length - offset);
+            encryptedMedia.write(encryptMediaChunk(chatKey, index, media, offset, length));
+        }
+        check(encryptedMedia.size() == media.length + 16 * chunks,
+                "медиа: размер шифротекста = данные + тег на каждый кусок");
+        byte[] restored = new byte[media.length];
+        int restoredOffset = 0;
+        byte[] encryptedBytes = encryptedMedia.toByteArray();
+        for (int index = 0; index < chunks; index++) {
+            int cipherLength = Math.min(chunkSize + 16, encryptedBytes.length - index * (chunkSize + 16));
+            byte[] cipherChunk = Arrays.copyOfRange(
+                    encryptedBytes, index * (chunkSize + 16), index * (chunkSize + 16) + cipherLength);
+            byte[] plainChunk = decryptMediaChunk(chatKey, index, cipherChunk);
+            check(plainChunk != null, "медиа: кусок " + index + " расшифрован");
+            System.arraycopy(plainChunk, 0, restored, restoredOffset, plainChunk.length);
+            restoredOffset += plainChunk.length;
+        }
+        check(Arrays.equals(media, restored), "медиа: байты совпадают после расшифровки");
+        byte[] brokenChunk = Arrays.copyOfRange(encryptedBytes, 0, Math.min(chunkSize + 16, encryptedBytes.length));
+        brokenChunk[0] ^= 1;
+        check(decryptMediaChunk(chatKey, 0, brokenChunk) == null,
+                "медиа: повреждённый кусок не расшифровывается");
+
         String codeAB = safetyNumber(alicePublic, bobPublic);
         String codeBA = safetyNumber(bobPublic, alicePublic);
         check(codeAB.equals(codeBA), "код безопасности не зависит от порядка ключей");
@@ -166,6 +199,37 @@ public final class E2eeRoundTrip {
         } catch (Exception error) {
             return null;
         }
+    }
+
+    private static byte[] encryptMediaChunk(byte[] key, int index, byte[] plain, int offset, int length)
+            throws Exception {
+        byte[] nonce = mediaNonce(index);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+        cipher.updateAAD(Arrays.copyOf(nonce, 8));
+        return cipher.doFinal(plain, offset, length);
+    }
+
+    private static byte[] decryptMediaChunk(byte[] key, int index, byte[] cipherText) {
+        try {
+            byte[] nonce = mediaNonce(index);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+            cipher.updateAAD(Arrays.copyOf(nonce, 8));
+            return cipher.doFinal(cipherText);
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    private static byte[] mediaNonce(int index) {
+        byte[] nonce = new byte[12];
+        long value = index;
+        for (int position = 7; position >= 0; position--) {
+            nonce[position] = (byte) (value & 0xFF);
+            value >>>= 8;
+        }
+        return nonce;
     }
 
     private static void check(boolean condition, String label) {

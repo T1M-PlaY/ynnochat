@@ -77,6 +77,25 @@ const badKind = await api('POST', `/chats/${chat.id}/messages`, {
 }, alice.token);
 check(badKind.status === 201 && badKind.data.message.kind === 'text', 'неизвестный тип становится текстом');
 
+const voiceBytes = new Uint8Array(4096);
+for (let i = 0; i < voiceBytes.length; i += 1) voiceBytes[i] = (i * 7) % 251;
+const voiceUpload = await api('POST', `/chats/${chat.id}/media`, voiceBytes, alice.token);
+check(voiceUpload.status === 201, 'голосовое медиа загружено');
+const plainVoice = await api('POST', `/chats/${chat.id}/messages`, {
+  text: 'открытый голос', kind: 'voice', mediaId: voiceUpload.data.mediaId,
+  clientId: `plain-voice-${suffix}`,
+}, alice.token);
+check(plainVoice.status === 400 && plainVoice.data.error?.code === 'media_requires_encryption', 'голос без шифрования отклонён');
+const voiceSent = await api('POST', `/chats/${chat.id}/messages`, {
+  text: 'AQIDBAUGBwgJCgsMDQ4PEA==', kind: 'voice', mediaId: voiceUpload.data.mediaId,
+  enc: true, clientId: `voice-${suffix}`,
+}, alice.token);
+check(
+  voiceSent.status === 201 && voiceSent.data.message.kind === 'voice' &&
+    voiceSent.data.message.mediaId === voiceUpload.data.mediaId,
+  'голосовое сообщение сохранено',
+);
+
 const empty = await api('POST', `/chats/${chat.id}/media`, new Uint8Array(0), alice.token);
 check(empty.status >= 400, 'пустая загрузка отклонена');
 
