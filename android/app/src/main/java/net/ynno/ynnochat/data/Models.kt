@@ -97,6 +97,32 @@ data class MediaPayload(
     fun isImage(): Boolean = mime.startsWith("image/")
 }
 
+/** Один ход диалога с локальным ИИ. */
+@Serializable
+data class BotTurn(val role: String, val content: String)
+
+@Serializable
+data class BotSource(
+    val path: String = "",
+    val title: String = "",
+    val score: Double = 0.0,
+)
+
+@Serializable
+data class BotAnswer(
+    val answer: String,
+    val sources: List<BotSource> = emptyList(),
+    val model: String? = null,
+    val mode: String? = null,
+    val ms: Long = 0,
+)
+
+@Serializable
+data class BotAskRequest(
+    val question: String,
+    val history: List<BotTurn> = emptyList(),
+)
+
 @Serializable
 data class OkResponse(val ok: Boolean = true)
 

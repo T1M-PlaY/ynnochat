@@ -1,5 +1,10 @@
 package net.ynno.ynnochat.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,16 +32,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import net.ynno.ynnochat.YnnochatApp
 import net.ynno.ynnochat.ui.components.YnnoLogo
 import net.ynno.ynnochat.ui.screens.AuthScreen
 import net.ynno.ynnochat.ui.screens.ChatScreen
@@ -45,8 +53,10 @@ import net.ynno.ynnochat.ui.screens.NewChatScreen
 import net.ynno.ynnochat.ui.screens.PeerProfileScreen
 import net.ynno.ynnochat.ui.screens.ProfileScreen
 import net.ynno.ynnochat.ui.screens.SetupScreen
+import net.ynno.ynnochat.ui.screens.ThemeScreen
 import net.ynno.ynnochat.ui.theme.YnnoBlack
 import net.ynno.ynnochat.ui.theme.YnnoGreen
+import net.ynno.ynnochat.ui.theme.YnnoSurface
 import net.ynno.ynnochat.ui.theme.YnnoSurfaceHigh
 import net.ynno.ynnochat.ui.theme.YnnoText
 import net.ynno.ynnochat.ui.theme.YnnoTextDim
@@ -58,6 +68,25 @@ fun AppRoot(vm: MainViewModel) {
     val snackbar = remember { SnackbarHostState() }
     var registeredId by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
+    LaunchedEffect(auth.stage) {
+        if (auth.stage == AuthStage.LOGGED_IN &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            val notifier = (context.applicationContext as? YnnochatApp)?.container?.notifier
+            if (notifier == null || notifier.consumeAutoPermissionRequest()) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         vm.events.collect { event ->
@@ -155,7 +184,7 @@ private fun SplashScreen() {
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF0A1C12), YnnoBlack, YnnoBlack),
+                    listOf(YnnoSurface, YnnoBlack, YnnoBlack),
                 ),
             ),
         contentAlignment = Alignment.Center,
@@ -184,6 +213,13 @@ private fun MainNav(vm: MainViewModel, auth: AuthUiState) {
     val nav = rememberNavController()
     val chats by vm.chats.collectAsStateWithLifecycle()
     val connected by vm.connected.collectAsStateWithLifecycle()
+    val openChat by vm.openChatRequest.collectAsStateWithLifecycle()
+
+    LaunchedEffect(openChat) {
+        val chatId = openChat ?: return@LaunchedEffect
+        vm.clearOpenChatRequest()
+        nav.navigate("chat/$chatId") { launchSingleTop = true }
+    }
 
     NavHost(
         navController = nav,
@@ -232,7 +268,11 @@ private fun MainNav(vm: MainViewModel, auth: AuthUiState) {
                 vm = vm,
                 auth = auth,
                 onBack = { nav.popBackStack() },
+                onOpenTheme = { nav.navigate("theme") },
             )
+        }
+        composable("theme") {
+            ThemeScreen(onBack = { nav.popBackStack() })
         }
         composable("newchat") {
             NewChatScreen(

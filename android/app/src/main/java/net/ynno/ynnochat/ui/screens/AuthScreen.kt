@@ -115,7 +115,7 @@ fun AuthScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF081710), YnnoBlack, YnnoBlack),
+                    listOf(YnnoSurface, YnnoBlack, YnnoBlack),
                 ),
             ),
     ) {
@@ -264,8 +264,8 @@ fun AuthScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF0A1D13), RoundedCornerShape(14.dp))
-                            .border(1.dp, Color(0xFF143524), RoundedCornerShape(14.dp))
+                            .background(YnnoSurface, RoundedCornerShape(14.dp))
+                            .border(1.dp, YnnoOutline, RoundedCornerShape(14.dp))
                             .padding(12.dp),
                         verticalAlignment = Alignment.Top,
                     ) {

@@ -3,6 +3,7 @@
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -112,6 +113,16 @@ class ApiClient(val json: Json, var client: OkHttpClient) {
 
     suspend fun me(): UserDto {
         return decode<UserResponse>(call("GET", "/api/v1/me")).user
+    }
+
+    /**
+     * Спрашивает локального ИИ на сервере. История передаётся только для
+     * контекста ответа и не сохраняется на сервере.
+     */
+    suspend fun askBot(question: String, history: List<BotTurn>): BotAnswer {
+        val payload = json.encodeToString(BotAskRequest(question, history))
+        val body = json.parseToJsonElement(payload).jsonObject
+        return decode<BotAnswer>(call("POST", "/api/v1/bot/ask", body))
     }
 
     suspend fun updateProfile(

@@ -24,7 +24,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import net.ynno.ynnochat.AppContainer
+import net.ynno.ynnochat.KeepAliveService
 import net.ynno.ynnochat.data.ApiException
+import net.ynno.ynnochat.data.BotChat
+import net.ynno.ynnochat.data.BotTurn
 import net.ynno.ynnochat.data.ChatDto
 import net.ynno.ynnochat.data.MediaPayload
 import net.ynno.ynnochat.data.MessageDto
@@ -62,6 +65,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private val store = container.store
     private val crypto = container.crypto
     private val messageStore = container.messages
+    private val notifier = container.notifier
     private val json = container.json
 
     private val _auth = MutableStateFlow(AuthUiState())
@@ -128,6 +132,12 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 32)
     val events = _events.asSharedFlow()
+
+    private val _openChatRequest = MutableStateFlow<Long?>(null)
+    val openChatRequest = _openChatRequest.asStateFlow()
+
+    private val _notificationsEnabled = MutableStateFlow(notifier.enabled)
+    val notificationsEnabled = _notificationsEnabled.asStateFlow()
 
     private var activeChatInternal: Long? = null
     private var typingJob: Job? = null
@@ -227,10 +237,12 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun onLoggedIn(user: UserDto, token: String) {
         api.token = token
+        container.selfId = user.id
         _auth.update {
             it.copy(stage = AuthStage.LOGGED_IN, me = user, busy = false, error = null)
         }
         realtime.connect(api.wsUrl(), token)
+        KeepAliveService.start(container.appContext)
         viewModelScope.launch { refreshChatsInternal() }
         publishDeviceKey()
     }
@@ -286,11 +298,33 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         emitMessage(text)
     }
 
+    /** Открыть чат по нажатию на уведомление. */
+    fun requestOpenChat(chatId: Long) {
+        _openChatRequest.value = chatId
+    }
+
+    fun clearOpenChatRequest() {
+        _openChatRequest.value = null
+    }
+
+    fun setNotificationsEnabled(value: Boolean) {
+        notifier.enabled = value
+        _notificationsEnabled.value = value
+        if (value) notifier.postWelcome()
+    }
+
+    private fun stopBackgroundSession() {
+        container.selfId = null
+        container.chatNames.value = emptyMap()
+        KeepAliveService.stop(container.appContext)
+    }
+
     fun logout() {
         viewModelScope.launch {
             runCatching { api.logout() }
             store.clearToken()
             realtime.disconnect()
+            stopBackgroundSession()
             api.token = null
             activeChatInternal = null
             lastMarkedRead.clear()
@@ -302,6 +336,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             _messages.value = emptyList()
             _activeChat.value = null
             _activeChatId.value = null
+            _openChatRequest.value = null
             _auth.update {
                 AuthUiState(stage = AuthStage.LOGGED_OUT, serverUrl = it.serverUrl)
             }
@@ -313,6 +348,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             runCatching { api.logout() }
             store.clearAll()
             realtime.disconnect()
+            stopBackgroundSession()
             api.token = null
             activeChatInternal = null
             lastMarkedRead.clear()
@@ -324,6 +360,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             _messages.value = emptyList()
             _activeChat.value = null
             _activeChatId.value = null
+            _openChatRequest.value = null
             _auth.value = AuthUiState(stage = AuthStage.NEED_SERVER)
         }
     }
@@ -347,9 +384,16 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     chat.copy(lastMessage = chat.lastMessage?.let { decryptMessage(it) })
                 } else chat
             }
-            _chats.value = sortChats(list)
+            val botLast = withContext(Dispatchers.IO) {
+                runCatching { messageStore.load(BotChat.CHAT_ID, 1) }.getOrDefault(emptyList())
+            }.lastOrNull()
+            val all = listOf(BotChat.asChat(botLast)) + sortChats(list)
+            _chats.value = all
+            container.chatNames.value = all.associate { chat ->
+                chat.id to chat.peer.displayName.ifBlank { chat.peer.username }
+            }
             _activeChat.value = _activeChat.value?.let { current ->
-                list.find { it.id == current.id } ?: current
+                all.find { it.id == current.id } ?: current
             }
         } catch (error: Throwable) {
             handleApiError(error)
@@ -447,6 +491,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun openChat(chatId: Long) {
+        if (chatId == BotChat.CHAT_ID) {
+            openBotChat()
+            return
+        }
         activeChatInternal = chatId
         _activeChatId.value = chatId
         _activeChat.value = _chats.value.find { it.id == chatId }
@@ -503,6 +551,33 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** Виртуальный чат с ИИ: только локальная история, без запросов к серверу. */
+    private fun openBotChat() {
+        activeChatInternal = BotChat.CHAT_ID
+        _activeChatId.value = BotChat.CHAT_ID
+        _activeChat.value = _chats.value.find { it.id == BotChat.CHAT_ID } ?: BotChat.asChat()
+        _messages.value = emptyList()
+        _hasMore.value = false
+        _peerTyping.value = false
+        typingJob?.cancel()
+
+        viewModelScope.launch {
+            _loadingMessages.value = true
+            try {
+                val cached = withContext(Dispatchers.IO) {
+                    runCatching { messageStore.load(BotChat.CHAT_ID, BOT_PAGE_SIZE) }
+                        .getOrDefault(emptyList())
+                }
+                if (activeChatInternal != BotChat.CHAT_ID) return@launch
+                _messages.value = cached
+                _hasMore.value = cached.size >= BOT_PAGE_SIZE
+                _activeChat.value = BotChat.asChat(cached.lastOrNull())
+            } finally {
+                _loadingMessages.value = false
+            }
+        }
+    }
+
     fun closeChat(chatId: Long) {
         if (activeChatInternal != chatId) return
         activeChatInternal = null
@@ -522,6 +597,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             emitMessage("Сообщение слишком длинное")
             return
         }
+        if (chatId == BotChat.CHAT_ID) {
+            sendBotMessage(trimmed)
+            return
+        }
         viewModelScope.launch {
             try {
                 val chat = _activeChat.value
@@ -535,6 +614,104 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 applyLastMessage(chatId, message)
             } catch (error: Throwable) {
                 handleApiError(error)
+            }
+        }
+    }
+
+    /**
+     * Вопрос локальному ИИ. Сообщения хранятся только в зашифрованном кэше
+     * на телефоне; сервер получает вопрос и последние реплики лишь для
+     * генерации ответа и ничего не сохраняет.
+     */
+    private fun sendBotMessage(text: String) {
+        val me = _auth.value.me ?: return
+        if (_peerTyping.value) {
+            emitMessage("Дождитесь ответа Ynnochat AI")
+            return
+        }
+        val history = botHistory()
+        val stamp = System.currentTimeMillis()
+        val userMessage = MessageDto(
+            id = nextBotMessageId(stamp),
+            chatId = BotChat.CHAT_ID,
+            senderId = me.id,
+            text = text,
+            kind = "text",
+            createdAt = stamp,
+            decrypted = true,
+        )
+        upsertMessage(userMessage)
+        applyLastMessage(BotChat.CHAT_ID, userMessage)
+        _peerTyping.value = true
+        // Запрос живёт в масштабе приложения, а не экрана: если свернуть
+        // или закрыть приложение, ответ всё равно досчитается, сохранится
+        // и придёт уведомлением — вычисления не пропадают.
+        container.appScope.launch {
+            withContext(Dispatchers.IO) { runCatching { messageStore.upsert(userMessage) } }
+            try {
+                val response = api.askBot(text, history)
+                val replyStamp = System.currentTimeMillis()
+                val reply = MessageDto(
+                    id = nextBotMessageId(replyStamp),
+                    chatId = BotChat.CHAT_ID,
+                    senderId = BotChat.SENDER_ID,
+                    text = response.answer.trim(),
+                    kind = "text",
+                    createdAt = replyStamp,
+                    decrypted = true,
+                )
+                withContext(Dispatchers.IO) { runCatching { messageStore.upsert(reply) } }
+                applyLastMessage(BotChat.CHAT_ID, reply)
+                if (activeChatInternal == BotChat.CHAT_ID) {
+                    _messages.update { current ->
+                        val index = current.indexOfFirst { it.id == reply.id }
+                        if (index >= 0) {
+                            current.toMutableList().also { it[index] = reply }
+                        } else {
+                            (current + reply).sortedBy { it.id }
+                        }
+                    }
+                }
+                notifier.notifyMessage(
+                    BotChat.CHAT_ID,
+                    BotChat.DISPLAY_NAME,
+                    reply.text.orEmpty().ifBlank { "Готов ответ" }.take(180),
+                )
+            } catch (error: Throwable) {
+                runCatching { handleApiError(error) }
+            } finally {
+                _peerTyping.value = false
+            }
+        }
+    }
+
+    private fun botHistory(): List<BotTurn> = _messages.value
+        .filter { it.deletedAt == null && !it.locked && it.kind == "text" && !it.text.isNullOrBlank() }
+        .takeLast(BOT_HISTORY_TURNS)
+        .map { message ->
+            BotTurn(
+                role = if (message.senderId == BotChat.SENDER_ID) "assistant" else "user",
+                content = (message.text ?: "").take(2000),
+            )
+        }
+        .toList()
+
+    private fun nextBotMessageId(stamp: Long): Long {
+        val last = _messages.value.lastOrNull()?.id ?: 0L
+        return maxOf(stamp, last + 1)
+    }
+
+    /** Очищает только локальную историю с ИИ. */
+    fun clearBotChat() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { messageStore.clearChat(BotChat.CHAT_ID) }
+            }
+            _messages.value = emptyList()
+            _hasMore.value = false
+            _activeChat.value = BotChat.asChat()
+            _chats.update { list ->
+                list.map { if (it.id == BotChat.CHAT_ID) BotChat.asChat() else it }
             }
         }
     }
@@ -724,6 +901,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val chatId = activeChatInternal ?: return
         if (_loadingOlder.value || !_hasMore.value) return
         val oldest = _messages.value.firstOrNull()?.id ?: return
+        if (chatId == BotChat.CHAT_ID) {
+            loadOlderBot(oldest)
+            return
+        }
         viewModelScope.launch {
             _loadingOlder.value = true
             try {
@@ -746,9 +927,36 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private fun loadOlderBot(beforeId: Long) {
+        viewModelScope.launch {
+            _loadingOlder.value = true
+            try {
+                val older = withContext(Dispatchers.IO) {
+                    runCatching { messageStore.loadBefore(BotChat.CHAT_ID, beforeId, BOT_PAGE_SIZE) }
+                        .getOrDefault(emptyList())
+                }
+                if (activeChatInternal == BotChat.CHAT_ID) {
+                    _messages.update { current ->
+                        (older + current).distinctBy { it.id }.sortedBy { it.id }
+                    }
+                    _hasMore.value = older.size >= BOT_PAGE_SIZE
+                }
+            } finally {
+                _loadingOlder.value = false
+            }
+        }
+    }
+
     fun editMessage(messageId: Long, text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        val existing = _messages.value.firstOrNull { it.id == messageId }
+        if (existing?.chatId == BotChat.CHAT_ID) {
+            val edited = existing.copy(text = trimmed, editedAt = System.currentTimeMillis())
+            upsertMessage(edited)
+            applyLastMessage(BotChat.CHAT_ID, edited)
+            return
+        }
         viewModelScope.launch {
             try {
                 val chatId = _messages.value.firstOrNull { it.id == messageId }?.chatId
@@ -767,6 +975,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun deleteMessage(messageId: Long) {
+        val existing = _messages.value.firstOrNull { it.id == messageId }
+        if (existing?.chatId == BotChat.CHAT_ID) {
+            val wasLast = _messages.value.lastOrNull()?.id == messageId
+            val deleted = existing.copy(text = null, deletedAt = System.currentTimeMillis())
+            upsertMessage(deleted)
+            if (wasLast) applyLastMessage(BotChat.CHAT_ID, deleted)
+            return
+        }
         viewModelScope.launch {
             try {
                 api.deleteMessage(messageId)
@@ -778,6 +994,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     fun notifyTyping() {
         val chatId = activeChatInternal ?: return
+        if (chatId == BotChat.CHAT_ID) return
         val stamp = System.currentTimeMillis()
         if (stamp - lastTypingSent < 2500) return
         lastTypingSent = stamp
@@ -953,6 +1170,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 api.deleteAccount(password)
                 store.clearToken()
                 realtime.disconnect()
+                stopBackgroundSession()
                 api.token = null
                 activeChatInternal = null
                 lastMarkedRead.clear()
@@ -1207,7 +1425,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun sortChats(list: List<ChatDto>): List<ChatDto> =
-        list.sortedByDescending { it.lastMessage?.createdAt ?: it.createdAt }
+        list.sortedWith(
+            compareByDescending<ChatDto> { it.id == BotChat.CHAT_ID }
+                .thenByDescending { it.lastMessage?.createdAt ?: it.createdAt },
+        )
 
     private fun handleApiError(error: Throwable) {
         if (error is ApiException && error.status == 401) {
@@ -1221,6 +1442,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             runCatching { store.clearToken() }
             realtime.disconnect()
+            stopBackgroundSession()
             api.token = null
             activeChatInternal = null
             lastMarkedRead.clear()
@@ -1232,6 +1454,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             _messages.value = emptyList()
             _activeChat.value = null
             _activeChatId.value = null
+            _openChatRequest.value = null
             _auth.update {
                 AuthUiState(
                     stage = AuthStage.LOGGED_OUT,
@@ -1265,6 +1488,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         private const val MAX_MEDIA_BYTES = 30L * 1024 * 1024
         private const val MIN_VOICE_MS = 500L
         private const val MAX_VOICE_MS = 5L * 60L * 1000L
+        private const val BOT_PAGE_SIZE = 50
+        private const val BOT_HISTORY_TURNS = 6
 
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

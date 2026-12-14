@@ -1,5 +1,6 @@
-# Инструменты и сборки
-tools/
+# Инструменты и сборки (JDK, Android SDK и замеры — не в git)
+tools/*
+!tools/power-test.sh
 .gradle/
 build-release.log
 build-out.log
@@ -15,6 +16,18 @@ server/logs/
 server/node_modules/
 server/.env
 
+# Локальный ИИ, бот и Tor (бинарники, модели, ключи, базы)
+ai/runtime/
+ai/models/
+ai/data/
+bot/data/
+tor/data/
+tor/torrc
+tor/bridges.txt
+
+# Результаты замеров энергопотребления
+tools/*.txt
+tools/*.log
 # Секреты сборки Android
 android/keystore/
 android/keystore.properties

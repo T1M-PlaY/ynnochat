@@ -47,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -109,6 +110,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import net.ynno.ynnochat.data.BotChat
 import net.ynno.ynnochat.data.MediaPayload
 import net.ynno.ynnochat.data.MessageDto
 import net.ynno.ynnochat.data.VoiceRecorder
@@ -145,6 +147,8 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
     val encryptedChats by vm.encryptedChats.collectAsStateWithLifecycle()
     val encrypted = chatId in encryptedChats
     val upload by vm.upload.collectAsStateWithLifecycle()
+    val isBot = chatId == BotChat.CHAT_ID
+    var showBotInfo by remember { mutableStateOf(false) }
 
     var draft by rememberSaveable(chatId) { mutableStateOf("") }
     var editing by remember { mutableStateOf<MessageDto?>(null) }
@@ -252,7 +256,7 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { onOpenProfile(peerChat.peer.id) }
+                            .clickable { if (isBot) showBotInfo = true else onOpenProfile(peerChat.peer.id) }
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -268,8 +272,12 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = presenceText(peerChat.peer, typing),
-                                color = if (typing || peerChat.peer.online) YnnoGreen else YnnoTextDim,
+                                text = when {
+                                    typing -> "печатает…"
+                                    isBot -> "локальный ИИ · ${BotChat.MODEL_LABEL}"
+                                    else -> presenceText(peerChat.peer, false)
+                                },
+                                color = if (typing || isBot || peerChat.peer.online) YnnoGreen else YnnoTextDim,
                                 fontSize = 12.sp,
                             )
                         }
@@ -303,7 +311,7 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                     Spacer(Modifier.width(4.dp))
                 }
                 if (chat != null) {
-                    IconButton(onClick = { onOpenProfile(chat!!.peer.id) }) {
+                    IconButton(onClick = { if (isBot) showBotInfo = true else onOpenProfile(chat!!.peer.id) }) {
                         Icon(
                             Icons.Rounded.Info,
                             contentDescription = "Профиль собеседника",
@@ -325,7 +333,7 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(YnnoBlack, Color(0xFF070D09)),
+                            listOf(YnnoBlack, YnnoBlack),
                         ),
                     ),
             ) {
@@ -339,9 +347,13 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                     }
                     messages.isEmpty() -> {
                         EmptyState(
-                            icon = Icons.Rounded.Forum,
-                            title = "Начните разговор",
-                            subtitle = "Напишите первое сообщение — собеседник увидит его сразу.",
+                            icon = if (isBot) Icons.Rounded.AutoAwesome else Icons.Rounded.Forum,
+                            title = if (isBot) "Спросите Ynnochat AI" else "Начните разговор",
+                            subtitle = if (isBot) {
+                                "Локальная модель ${BotChat.MODEL_LABEL}. История хранится только на этом телефоне."
+                            } else {
+                                "Напишите первое сообщение — собеседник увидит его сразу."
+                            },
                         )
                     }
                     else -> {
@@ -383,7 +395,7 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                                     MessageBubble(
                                         message = message,
                                         isMine = message.senderId == auth.me?.id,
-                                        peerRead = chat?.peerRead ?: 0,
+                                        peerRead = if (isBot) Long.MAX_VALUE else chat?.peerRead ?: 0,
                                         onCopy = {
                                             message.text?.let { clipboard.setText(AnnotatedString(it)) }
                                         },
@@ -462,14 +474,15 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                         .padding(horizontal = 6.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    IconButton(
-                        onClick = {
-                            mediaPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                            )
-                        },
-                        enabled = upload == null,
-                    ) {
+                    if (!isBot) {
+                        IconButton(
+                            onClick = {
+                                mediaPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                )
+                            },
+                            enabled = upload == null,
+                        ) {
                         Icon(
                             Icons.Rounded.AddPhotoAlternate,
                             contentDescription = "Прикрепить фото или видео",
@@ -496,6 +509,7 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                             tint = if (upload == null) YnnoGreen else YnnoTextDim,
                         )
                     }
+                    }
                     TextField(
                         value = draft,
                         onValueChange = {
@@ -503,7 +517,9 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
                             if (it.isNotBlank()) vm.notifyTyping()
                         },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Сообщение…", color = YnnoTextDim) },
+                        placeholder = {
+                            Text(if (isBot) "Спросите Ynnochat AI…" else "Сообщение…", color = YnnoTextDim)
+                        },
                         shape = RoundedCornerShape(24.dp),
                         maxLines = 5,
                         colors = TextFieldDefaults.colors(
@@ -596,7 +612,13 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
             onDismissRequest = { deleting = null },
             containerColor = YnnoSurfaceHigh,
             title = { Text("Удалить сообщение?", color = YnnoText) },
-            text = { Text("Сообщение исчезнет у вас и у собеседника.", color = YnnoTextDim) },
+            text = {
+                Text(
+                    if (isBot) "Сообщение исчезнет только на этом телефоне."
+                    else "Сообщение исчезнет у вас и у собеседника.",
+                    color = YnnoTextDim,
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     vm.deleteMessage(deletingMessage.id)
@@ -608,6 +630,46 @@ fun ChatScreen(vm: MainViewModel, chatId: Long, onBack: () -> Unit, onOpenProfil
             dismissButton = {
                 TextButton(onClick = { deleting = null }) {
                     Text("Отмена", color = YnnoTextDim)
+                }
+            },
+        )
+    }
+
+    if (showBotInfo) {
+        AlertDialog(
+            onDismissRequest = { showBotInfo = false },
+            containerColor = YnnoSurfaceHigh,
+            title = { Text(BotChat.DISPLAY_NAME, color = YnnoText) },
+            text = {
+                Column {
+                    Text(
+                        "Локальный ИИ на ${BotChat.MODEL_LABEL}. Отвечает на любые вопросы, " +
+                            "а про Ynnochat — по документации.",
+                        color = YnnoTextDim,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "История хранится только на этом телефоне в зашифрованном виде. " +
+                            "Сервер получает текст только на время ответа и не сохраняет его.",
+                        color = YnnoTextDim,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.clearBotChat()
+                    showBotInfo = false
+                }) {
+                    Text("Очистить чат", color = YnnoDanger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBotInfo = false }) {
+                    Text("Закрыть", color = YnnoTextDim)
                 }
             },
         )

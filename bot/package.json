@@ -1,0 +1,15 @@
+{
+  "name": "ynnochat-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Локальный ИИ-помощник по документации Ynnochat",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "ingest": "node src/ingest.js",
+    "ask": "node src/ask.js",
+    "start": "node src/server.js"
+  }
+}

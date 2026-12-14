@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import net.ynno.ynnochat.data.BotChat
 import net.ynno.ynnochat.data.ChatDto
 import net.ynno.ynnochat.ui.AuthUiState
 import net.ynno.ynnochat.ui.components.ConnectionDot
@@ -53,8 +54,11 @@ import net.ynno.ynnochat.ui.theme.YnnoBlack
 import net.ynno.ynnochat.ui.theme.YnnoGreen
 import net.ynno.ynnochat.ui.theme.YnnoInk
 import net.ynno.ynnochat.ui.theme.YnnoOutline
+import net.ynno.ynnochat.ui.theme.YnnoSurfaceHigh
 import net.ynno.ynnochat.ui.theme.YnnoText
 import net.ynno.ynnochat.ui.theme.YnnoTextDim
+import net.ynno.ynnochat.ui.theme.YnnoWarn
+import net.ynno.ynnochat.ui.theme.YnnoWarnBg
 
 @Composable
 fun ChatsScreen(
@@ -134,7 +138,7 @@ fun ChatsScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color(0xFF10231A))
+                            .background(YnnoSurfaceHigh)
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                     ) {
                         Text("${chats.size}", color = YnnoGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -145,7 +149,7 @@ fun ChatsScreen(
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable(onClick = onNewChat)
-                        .background(Color(0xFF10231A))
+                        .background(YnnoSurfaceHigh)
                         .padding(10.dp),
                 ) {
                     Icon(Icons.Rounded.Search, contentDescription = "Поиск", tint = YnnoGreen, modifier = Modifier.size(20.dp))
@@ -158,7 +162,7 @@ fun ChatsScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 4.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF201A08))
+                        .background(YnnoWarnBg)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -166,7 +170,7 @@ fun ChatsScreen(
                     Spacer(Modifier.width(9.dp))
                     Text(
                         "Подключение к серверу…",
-                        color = Color(0xFFFFC861),
+                        color = YnnoWarn,
                         fontSize = 12.sp,
                     )
                 }
@@ -212,7 +216,9 @@ fun ChatsScreen(
 @Composable
 private fun ChatRow(chat: ChatDto, meId: String?, onClick: () -> Unit) {
     val last = chat.lastMessage
+    val isBot = chat.id == BotChat.CHAT_ID
     val preview = when {
+        last == null && isBot -> "Локальный ИИ · история только на устройстве"
         last == null -> "Нет сообщений"
         last.deletedAt != null -> "Сообщение удалено"
         last.locked -> "🔒 Зашифрованное сообщение"
@@ -258,9 +264,25 @@ private fun ChatRow(chat: ChatDto, meId: String?, onClick: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (isBot) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(YnnoGreen.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                "AI",
+                                color = YnnoGreen,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = formatChatTime(last?.createdAt ?: chat.createdAt),
+                        text = if (last == null && isBot) "" else formatChatTime(last?.createdAt ?: chat.createdAt),
                         color = if (chat.unread > 0) YnnoGreen else YnnoTextDim,
                         fontSize = 11.sp,
                         fontWeight = if (chat.unread > 0) FontWeight.SemiBold else FontWeight.Normal,

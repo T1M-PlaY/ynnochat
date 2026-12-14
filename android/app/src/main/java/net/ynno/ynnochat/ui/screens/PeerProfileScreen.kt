@@ -207,8 +207,8 @@ fun PeerProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF0A1D13), RoundedCornerShape(22.dp))
-                                .border(1.dp, Color(0xFF143524), RoundedCornerShape(22.dp))
+                                .background(YnnoSurface, RoundedCornerShape(22.dp))
+                                .border(1.dp, YnnoOutline, RoundedCornerShape(22.dp))
                                 .padding(18.dp),
                         ) {
                             Text("ID ПОЛЬЗОВАТЕЛЯ", color = YnnoTextDim, fontSize = 10.sp, letterSpacing = 1.6.sp)
@@ -241,8 +241,8 @@ fun PeerProfileScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Color(0xFF0A1D13), RoundedCornerShape(22.dp))
-                                    .border(1.dp, Color(0xFF143524), RoundedCornerShape(22.dp))
+                                    .background(YnnoSurface, RoundedCornerShape(22.dp))
+                                    .border(1.dp, YnnoOutline, RoundedCornerShape(22.dp))
                                     .padding(18.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {

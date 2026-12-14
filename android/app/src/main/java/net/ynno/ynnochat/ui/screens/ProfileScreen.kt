@@ -1,6 +1,13 @@
 package net.ynno.ynnochat.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +38,9 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -52,11 +62,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.ynno.ynnochat.BuildConfig
 import net.ynno.ynnochat.ui.AuthUiState
@@ -64,6 +76,8 @@ import net.ynno.ynnochat.ui.MainViewModel
 import net.ynno.ynnochat.ui.components.ErrorText
 import net.ynno.ynnochat.ui.components.UserAvatar
 import net.ynno.ynnochat.ui.components.YnnoTextField
+import net.ynno.ynnochat.ui.theme.ThemeManager
+import net.ynno.ynnochat.ui.theme.accentPresets
 import net.ynno.ynnochat.ui.theme.YnnoBlack
 import net.ynno.ynnochat.ui.theme.YnnoDanger
 import net.ynno.ynnochat.ui.theme.YnnoGreen
@@ -74,8 +88,15 @@ import net.ynno.ynnochat.ui.theme.YnnoText
 import net.ynno.ynnochat.ui.theme.YnnoTextDim
 
 @Composable
-fun ProfileScreen(vm: MainViewModel, auth: AuthUiState, onBack: () -> Unit) {
+fun ProfileScreen(
+    vm: MainViewModel,
+    auth: AuthUiState,
+    onBack: () -> Unit,
+    onOpenTheme: () -> Unit,
+) {
     val me = auth.me ?: return
+    val currentTheme = ThemeManager.palette
+    val accentName = ThemeManager.accentId?.let { id -> accentPresets.find { it.id == id }?.name }
     var editName by remember { mutableStateOf(false) }
     var editUsername by remember { mutableStateOf(false) }
     var editPassword by remember { mutableStateOf(false) }
@@ -84,6 +105,29 @@ fun ProfileScreen(vm: MainViewModel, auth: AuthUiState, onBack: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val useTor by vm.useTor.collectAsStateWithLifecycle()
+    val notificationsEnabled by vm.notificationsEnabled.collectAsStateWithLifecycle()
+    var canNotify by remember { mutableStateOf(canPostNotifications(context)) }
+    LifecycleResumeEffect(Unit) {
+        canNotify = canPostNotifications(context)
+        onPauseOrDispose { }
+    }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        canNotify = granted || canPostNotifications(context)
+        if (granted) {
+            vm.setNotificationsEnabled(true)
+        } else {
+            Toast.makeText(context, "Разрешите уведомления в настройках", Toast.LENGTH_LONG).show()
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
 
     Scaffold(
         containerColor = YnnoBlack,
@@ -190,6 +234,69 @@ fun ProfileScreen(vm: MainViewModel, auth: AuthUiState, onBack: () -> Unit) {
                     subtitle = auth.serverUrl.removePrefix("http://").removePrefix("https://"),
                     onClick = { confirmServer = true },
                 )
+                ProfileRow(
+                    icon = Icons.Rounded.Palette,
+                    title = "Оформление",
+                    subtitle = if (accentName != null) {
+                        "${currentTheme.name} · акцент: ${accentName.lowercase()}"
+                    } else {
+                        currentTheme.name
+                    },
+                    onClick = onOpenTheme,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            when {
+                                notificationsEnabled && canNotify -> vm.setNotificationsEnabled(false)
+                                canNotify -> vm.setNotificationsEnabled(true)
+                                else -> notificationPermission.launch(
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                )
+                            }
+                        }
+                        .padding(vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        if (notificationsEnabled && canNotify) {
+                            Icons.Rounded.NotificationsActive
+                        } else {
+                            Icons.Rounded.NotificationsOff
+                        },
+                        contentDescription = null,
+                        tint = if (notificationsEnabled && canNotify) YnnoGreen else YnnoTextDim,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Уведомления", color = YnnoText, fontSize = 15.sp)
+                        Text(
+                            when {
+                                notificationsEnabled && !canNotify ->
+                                    "Нет разрешения — нажмите, чтобы выдать"
+                                notificationsEnabled -> "Локальные · без облака и FCM"
+                                else -> "Выключены"
+                            },
+                            color = YnnoTextDim,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Switch(
+                        checked = notificationsEnabled && canNotify,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = YnnoBlack,
+                            checkedTrackColor = YnnoGreen,
+                            uncheckedThumbColor = YnnoTextDim,
+                            uncheckedTrackColor = YnnoSurfaceHigh,
+                            uncheckedBorderColor = YnnoOutline,
+                        ),
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -233,8 +340,8 @@ fun ProfileScreen(vm: MainViewModel, auth: AuthUiState, onBack: () -> Unit) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0A1D13), RoundedCornerShape(24.dp))
-                    .border(1.dp, Color(0xFF143524), RoundedCornerShape(24.dp))
+                    .background(YnnoSurface, RoundedCornerShape(24.dp))
+                    .border(1.dp, YnnoOutline, RoundedCornerShape(24.dp))
                     .padding(18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -472,7 +579,7 @@ private fun ProfileRow(
             modifier = Modifier
                 .size(38.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF10231A)),
+                .background(YnnoSurfaceHigh),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, contentDescription = null, tint = YnnoGreen, modifier = Modifier.size(19.dp))
@@ -503,3 +610,11 @@ private fun PrivacyLine(text: String) {
         Text(text, color = YnnoTextDim, fontSize = 12.sp, lineHeight = 17.sp)
     }
 }
+
+private fun canPostNotifications(context: android.content.Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+

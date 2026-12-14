@@ -50,13 +50,14 @@ import net.ynno.ynnochat.ui.theme.YnnoSurface
 import net.ynno.ynnochat.ui.theme.YnnoSurfaceHigh
 import net.ynno.ynnochat.ui.theme.YnnoText
 import net.ynno.ynnochat.ui.theme.YnnoTextDim
+import net.ynno.ynnochat.ui.theme.YnnoWarn
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-val YnnoGradient = Brush.linearGradient(listOf(YnnoGreen, YnnoGreenDeep))
+val YnnoGradient: Brush get() = Brush.linearGradient(listOf(YnnoGreen, YnnoGreenDeep))
 
 fun parseHexColor(value: String): Color = runCatching {
     val hex = value.removePrefix("#")
@@ -349,6 +350,6 @@ fun ConnectionDot(connected: Boolean, modifier: Modifier = Modifier) {
         modifier = modifier
             .size(8.dp)
             .clip(CircleShape)
-            .background(if (connected) YnnoGreen else Color(0xFFFFB020)),
+            .background(if (connected) YnnoGreen else YnnoWarn),
     )
 }

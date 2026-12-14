@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { config } from './config.js';
+import { askLocalBot } from './bot.js';
 import { hashPassword, verifyPassword, createSession } from './auth.js';
 import { queries, dmKeyFor } from './db.js';
 import { rateLimit, clientIp } from './ratelimit.js';
@@ -272,6 +273,34 @@ export function registerRoutes(router) {
     queries.updatePassword.run(hash, user.id);
     queries.deleteOtherSessions.run(user.id, tokenHash);
     return { body: { ok: true } };
+  });
+
+  // ── Локальный ИИ-помощник ────────────────────────────────────────────────
+  router.post('/api/v1/bot/ask', async ({ body, user }) => {
+    const limit = rateLimit(`bot:${user.id}`, 10, 60 * 1000);
+    if (!limit.ok) {
+      throw new HttpError(429, 'rate_limited',
+        `Слишком много вопросов. Повторите через ${limit.retryAfter} с`);
+    }
+
+    const question = cleanText(body.question, 1000);
+    if (!question) {
+      throw new HttpError(400, 'bad_question', 'Вопрос пустой или длиннее 1000 символов');
+    }
+
+    const history = Array.isArray(body.history)
+      ? body.history.slice(-6).flatMap((item) => {
+          const role = item?.role === 'assistant'
+            ? 'assistant'
+            : item?.role === 'user' ? 'user' : null;
+          const content = typeof item?.content === 'string'
+            ? cleanText(item.content, 2000)
+            : null;
+          return role && content ? [{ role, content }] : [];
+        })
+      : [];
+
+    return { body: await askLocalBot(question, history) };
   });
 
   router.delete('/api/v1/me', async ({ body, user }) => {

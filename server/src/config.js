@@ -64,5 +64,7 @@ export const config = {
   maxMediaBytes: int('MAX_MEDIA_BYTES', 30 * 1024 * 1024),
   maxDisplayNameLength: 40,
   trustProxy: bool('TRUST_PROXY', false),
+  botUrl: (process.env.BOT_URL || 'http://127.0.0.1:8090').replace(/\/+$/, ''),
+  botTimeoutMs: int('BOT_TIMEOUT_MS', 180000),
   root,
 };

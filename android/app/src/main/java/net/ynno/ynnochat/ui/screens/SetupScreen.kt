@@ -68,7 +68,7 @@ fun SetupScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF0A1C12), YnnoBlack, YnnoBlack),
+                    listOf(YnnoSurface, YnnoBlack, YnnoBlack),
                 ),
             ),
     ) {

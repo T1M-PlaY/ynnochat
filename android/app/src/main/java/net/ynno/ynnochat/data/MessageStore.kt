@@ -119,6 +119,11 @@ class MessageStore(context: Context, private val crypto: CryptoManager) {
         helper.writableDatabase.delete("messages", null, null)
     }
 
+    /** Удаляет историю одного чата, не трогая остальные. */
+    fun clearChat(chatId: Long) {
+        helper.writableDatabase.delete("messages", "chat_id = ?", arrayOf(chatId.toString()))
+    }
+
     private fun Cursor.longOrNull(column: String): Long? {
         val index = getColumnIndexOrThrow(column)
         return if (isNull(index)) null else getLong(index)

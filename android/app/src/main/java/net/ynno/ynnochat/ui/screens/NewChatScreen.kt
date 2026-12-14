@@ -70,6 +70,7 @@ import net.ynno.ynnochat.ui.theme.YnnoGreen
 import net.ynno.ynnochat.ui.theme.YnnoInk
 import net.ynno.ynnochat.ui.theme.YnnoOutline
 import net.ynno.ynnochat.ui.theme.YnnoSurface
+import net.ynno.ynnochat.ui.theme.YnnoSurfaceHigh
 import net.ynno.ynnochat.ui.theme.YnnoText
 import net.ynno.ynnochat.ui.theme.YnnoTextDim
 
@@ -194,8 +195,8 @@ fun NewChatScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF0A1D13), RoundedCornerShape(22.dp))
-                            .border(1.dp, Color(0xFF143524), RoundedCornerShape(22.dp))
+                            .background(YnnoSurface, RoundedCornerShape(22.dp))
+                            .border(1.dp, YnnoOutline, RoundedCornerShape(22.dp))
                             .padding(18.dp),
                     ) {
                         Text("ВАШ ID", color = YnnoTextDim, fontSize = 10.sp, letterSpacing = 1.6.sp)
@@ -289,7 +290,7 @@ private fun Step(number: Int, text: String) {
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF10231A)),
+                .background(YnnoSurfaceHigh),
             contentAlignment = Alignment.Center,
         ) {
             Text("$number", color = YnnoGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
